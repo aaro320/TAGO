@@ -129,7 +129,7 @@ export default function Home() {
           </div>
           <div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900">
-              CloudVault
+              TAGO
             </h1>
             <p className="text-xs text-slate-500">Your files, wherever you go.</p>
           </div>
