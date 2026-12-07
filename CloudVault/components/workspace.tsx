@@ -202,7 +202,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
             <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-500 text-white shadow-lg shadow-indigo-500/25"><Cloud size={24} /></div>
             {!isCollapsed && (
               <div className="min-w-0">
-                <p className="truncate text-[19px] font-extrabold tracking-tight">CloudVault</p>
+                <p className="truncate text-[19px] font-extrabold tracking-tight">TAGO</p>
                 <p className="truncate text-[10px] uppercase tracking-[.22em] text-slate-400">Your space, organized</p>
               </div>
             )}
@@ -261,7 +261,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
           </button>
           {!isCollapsed && (
             <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-semibold">{name || 'CloudVault user'}</p>
+              <p className="truncate text-xs font-semibold">{name || 'TAGO user'}</p>
               <p className="truncate text-[10px] text-slate-400">{email}</p>
             </div>
           )}
@@ -439,7 +439,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
         <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/65 p-3 backdrop-blur-sm md:p-6">
           <section role="dialog" aria-modal="true" className="max-h-[92vh] w-full max-w-4xl overflow-auto rounded-3xl border border-white/10 bg-white p-5 shadow-2xl dark:bg-[#111a2e] md:p-6">
             <div className="mb-5 flex items-center justify-between gap-3">
-              <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">CloudVault preview</p><h2 className="mt-1 truncate font-bold">{preview?.file.name || share?.name || move?.name}</h2></div>
+              <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">TAGO preview</p><h2 className="mt-1 truncate font-bold">{preview?.file.name || share?.name || move?.name}</h2></div>
               <button className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10" aria-label="Close dialog" onClick={() => { Preview(null); ShareSet(null); Move(null); }}><X /></button>
             </div>
             {preview && (
