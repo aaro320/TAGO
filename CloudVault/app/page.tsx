@@ -1,3 +1,327 @@
 'use client';
-import {useState} from 'react';import {Cloud} from 'lucide-react';import {browser} from '@/lib/supabase';
-export default function Home(){const [mode,M]=useState('login'),[email,E]=useState(''),[password,P]=useState(''),[msg,S]=useState(''),[busy,B]=useState(false);async function submit(e:React.FormEvent){e.preventDefault();B(true);S('');try{const s=browser();const callback=location.origin+'/auth/callback';if(mode==='register'){const {error}=await s.auth.signUp({email,password,options:{emailRedirectTo:callback}});if(error)throw error;S('Check your email to confirm your account.')}else if(mode==='recover'){const {error}=await s.auth.resetPasswordForEmail(email,{redirectTo:callback+'?next=/reset'});if(error)throw error;S('Check your email for a recovery link.')}else{const {error}=await s.auth.signInWithPassword({email,password});if(error)throw error;location.assign('/dashboard')}}catch(e){S(e instanceof Error?e.message:'Authentication failed')}finally{B(false)}}return <main className="min-h-screen grid place-items-center p-5"><section className="panel p-8 w-full max-w-md shadow-xl"><Cloud size={44} className="text-indigo-500"/><h1 className="text-3xl font-bold mt-4">CloudVault</h1><p className="muted mt-2 mb-7">Your files, wherever you go.</p><h2 className="text-xl font-semibold mb-4">{mode==='login'?'Welcome back':mode==='register'?'Create account':'Reset password'}</h2><form className="grid gap-3" onSubmit={submit}><label>Email<input className="w-full mt-1" type="email" required value={email} onChange={e=>E(e.target.value)}/></label>{mode!=='recover'&&<label>Password<input className="w-full mt-1" type="password" minLength={8} required value={password} onChange={e=>P(e.target.value)}/></label>}<button disabled={busy} className="primary">{busy?'Working…':mode==='login'?'Sign in':mode==='register'?'Register':'Send recovery email'}</button></form>{mode==='login'&&<button className="secondary w-full mt-3" onClick={async()=>{try{const {error}=await browser().auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+'/auth/callback'}});if(error)throw error}catch(e){S(String(e))}}}>Continue with Google</button>}<p role="status" className="mt-4 text-sm">{msg}</p><div className="flex justify-between mt-5 text-sm text-indigo-500"><button onClick={()=>{M(mode==='login'?'register':'login');S('')}}>{mode==='login'?'Create account':'Back to sign in'}</button>{mode==='login'&&<button onClick={()=>{M('recover');S('')}}>Forgot password?</button>}</div></section></main>}
+
+import { useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Cloud,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  Mail,
+} from 'lucide-react';
+import { browser } from '@/lib/supabase';
+
+type Mode = 'login' | 'register' | 'recover';
+type StatusMessage = { type: 'success' | 'error'; text: string } | null;
+
+export default function Home() {
+  const [mode, setMode] = useState<Mode>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [status, setStatus] = useState<StatusMessage>(null);
+  const [busy, setBusy] = useState(false);
+
+  function switchMode(nextMode: Mode) {
+    setMode(nextMode);
+    setStatus(null);
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setStatus(null);
+
+    try {
+      const supabase = browser();
+      const callback = `${location.origin}/auth/callback`;
+
+      if (mode === 'register') {
+        const { error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: { emailRedirectTo: callback },
+        });
+        if (error) throw error;
+        setStatus({
+          type: 'success',
+          text: 'Check your email to confirm your account.',
+        });
+      } else if (mode === 'recover') {
+        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: `${callback}?next=/reset`,
+        });
+        if (error) throw error;
+        setStatus({
+          type: 'success',
+          text: 'Check your email for a recovery link.',
+        });
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
+        if (error) throw error;
+        location.assign('/dashboard');
+      }
+    } catch (err) {
+      setStatus({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Authentication failed',
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const { error } = await browser().auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: `${location.origin}/auth/callback` },
+      });
+      if (error) throw error;
+    } catch (err) {
+      setStatus({
+        type: 'error',
+        text: err instanceof Error ? err.message : String(err),
+      });
+      setBusy(false);
+    }
+  }
+
+  const heading =
+    mode === 'login'
+      ? 'Welcome back'
+      : mode === 'register'
+        ? 'Create your account'
+        : 'Reset your password';
+
+  const subtitle =
+    mode === 'login'
+      ? 'Sign in to access your files anywhere.'
+      : mode === 'register'
+        ? 'Start storing and syncing your files securely.'
+        : 'Enter your email and we’ll send you a reset link.';
+
+  return (
+    <main className="relative grid min-h-screen place-items-center overflow-hidden bg-gradient-to-br from-slate-50 via-indigo-50/50 to-slate-100 p-4 sm:p-6">
+      {/* Subtle decorative background accents */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-32 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-indigo-400/15 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -bottom-32 right-1/4 h-80 w-80 rounded-full bg-violet-400/15 blur-3xl"
+      />
+
+      <section className="relative w-full max-w-md rounded-2xl border border-slate-200/80 bg-white/95 p-7 shadow-xl shadow-indigo-950/5 backdrop-blur-sm sm:p-9">
+        {/* Brand Header */}
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/25">
+            <Cloud className="h-6 w-6" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-slate-900">
+              CloudVault
+            </h1>
+            <p className="text-xs text-slate-500">Your files, wherever you go.</p>
+          </div>
+        </div>
+
+        {/* Mode Title */}
+        <div className="mt-7 mb-6">
+          <h2 className="text-2xl font-semibold tracking-tight text-slate-900">
+            {heading}
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
+        </div>
+
+        {/* Status Alert */}
+        {status && (
+          <div
+            role="status"
+            className={`mb-5 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-sm ${
+              status.type === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-700'
+            }`}
+          >
+            {status.type === 'success' ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            )}
+            <span>{status.text}</span>
+          </div>
+        )}
+
+        {/* Auth Form */}
+        <form className="space-y-4" onSubmit={handleSubmit}>
+          <div>
+            <label
+              htmlFor="email"
+              className="block text-sm font-medium text-slate-700"
+            >
+              Email
+            </label>
+            <div className="relative mt-1.5">
+              <Mail className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                id="email"
+                type="email"
+                required
+                autoComplete="email"
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pr-3.5 pl-10 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/10 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {mode !== 'recover' && (
+            <div>
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="password"
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Password
+                </label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('recover')}
+                    className="text-xs font-medium text-indigo-600 transition hover:text-indigo-500"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <div className="relative mt-1.5">
+                <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="password"
+                  type={showPassword ? 'text' : 'password'}
+                  minLength={8}
+                  required
+                  autoComplete={
+                    mode === 'register' ? 'new-password' : 'current-password'
+                  }
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2.5 pr-10 pl-10 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/10 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute top-1/2 right-3 -translate-y-1/2 text-slate-400 transition hover:text-slate-600"
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+              {mode === 'register' && (
+                <p className="mt-1.5 text-xs text-slate-400">
+                  Must be at least 8 characters.
+                </p>
+              )}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-500 focus:ring-4 focus:ring-indigo-500/25 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+            {busy
+              ? 'Working…'
+              : mode === 'login'
+                ? 'Sign in'
+                : mode === 'register'
+                  ? 'Create account'
+                  : 'Send recovery email'}
+          </button>
+        </form>
+
+        {/* Google OAuth */}
+        {mode === 'login' && (
+          <>
+            <div className="relative my-6 flex items-center">
+              <div className="flex-grow border-t border-slate-200" />
+              <span className="mx-3 text-xs font-medium uppercase tracking-wider text-slate-400">
+                or
+              </span>
+              <div className="flex-grow border-t border-slate-200" />
+            </div>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleGoogleSignIn}
+              className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 focus:ring-4 focus:ring-slate-200/60 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                />
+              </svg>
+              Continue with Google
+            </button>
+          </>
+        )}
+
+        {/* Footer Mode Switcher */}
+        <div className="mt-6 border-t border-slate-100 pt-5 text-center text-sm text-slate-500">
+          {mode === 'login' ? (
+            <>
+              Don&apos;t have an account?{' '}
+              <button
+                type="button"
+                onClick={() => switchMode('register')}
+                className="font-semibold text-indigo-600 transition hover:text-indigo-500"
+              >
+                Create account
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => switchMode('login')}
+              className="inline-flex items-center gap-1.5 font-semibold text-indigo-600 transition hover:text-indigo-500"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to sign in
+            </button>
+          )}
+        </div>
+      </section>
+    </main>
+  );
+}
