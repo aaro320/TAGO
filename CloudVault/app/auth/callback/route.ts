@@ -1,2 +1,0 @@
-import {server} from '@/lib/server';import {NextResponse} from 'next/server';
-export async function GET(req:Request){const u=new URL(req.url);const code=u.searchParams.get('code');if(code){const s=await server();const {error}=await s.auth.exchangeCodeForSession(code);if(!error)return NextResponse.redirect(new URL(u.searchParams.get('next')==='/reset'?'/reset':'/dashboard',u.origin))}return NextResponse.redirect(new URL('/',u.origin))}

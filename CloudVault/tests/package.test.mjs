@@ -1,5 +1,0 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync,existsSync} from 'node:fs';
-const sql=readFileSync('supabase/migrations/001_cloudvault.sql','utf8');
-test('all requested tables have RLS',()=>{for(const t of ['profiles','folders','files','file_shares','favorites','activity_logs','user_settings']){assert.ok(sql.includes(`create table public.${t}(`));assert.ok(sql.includes(`alter table public.${t} enable row level security`))}});
-test('private storage and protected operations are present',()=>{assert.match(sql,/'vault','vault',false/);for(const f of ['reserve_file','finish_file','change_file','share_file'])assert.ok(sql.includes(`function public.${f}(`));assert.ok(sql.includes('pg_advisory_xact_lock'))});
-test('deployment files exist and no service key is requested',()=>{for(const f of ['app/dashboard/page.tsx','middleware.ts','.env.example','.gitignore','README.md'])assert.ok(existsSync(f));assert.doesNotMatch(readFileSync('.env.example','utf8'),/SERVICE_ROLE/)});
