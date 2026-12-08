@@ -1,9 +1,9 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Cloud, Folder, FileText, Image, Film, Music, Archive, HardDrive, Star,
-  Clock, Trash2, Users, Settings, Menu, Upload, Plus, Search, Grid2X2,
-  List, LogOut, ChevronRight, MoreHorizontal, X,
+  AlertTriangle, Cloud, Folder, FileText, Image, Film, Music, Archive,
+  HardDrive, Star, Clock, Trash2, Users, Settings, Menu, Upload, Plus,
+  Search, Grid2X2, List, LogOut, ChevronRight, MoreHorizontal, Pencil, X,
 } from 'lucide-react';
 import { browser } from '@/lib/supabase';
 import { Button } from './ui/button';
@@ -13,6 +13,19 @@ type D = { id: string; parent_id: string | null; name: string };
 type Fav = { id: string; file_id: string | null; folder_id: string | null };
 type Share = { file_id: string; recipient_id: string; permission: string };
 type Act = { id: number; action: string; item_name: string; created_at: string };
+
+type InputDialogState =
+  | { kind: 'new-folder' }
+  | { kind: 'rename-folder'; folder: D }
+  | { kind: 'rename-file'; file: F }
+  | null;
+
+type ConfirmDialogState =
+  | { kind: 'trash-file'; file: F }
+  | { kind: 'delete-file'; file: F }
+  | { kind: 'delete-folder'; folder: D }
+  | { kind: 'empty-trash'; files: F[] }
+  | null;
 
 const bytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const nav = [['My drive', HardDrive], ['Recent', Clock], ['Favorites', Star], ['Shared with me', Users], ['Trash', Trash2], ['Settings', Settings]] as const;
@@ -47,6 +60,9 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
   const [permission, Permission] = useState('viewer');
   const [move, Move] = useState<F | null>(null);
   const [target, Target] = useState('');
+  const [inputDialog, setInputDialog] = useState<InputDialogState>(null);
+  const [inputValue, setInputValue] = useState('');
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState>(null);
   const picker = useRef<HTMLInputElement>(null);
 
   async function refresh() {
@@ -90,6 +106,21 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
     const t = setTimeout(() => Msg(''), 6000);
     return () => clearTimeout(t);
   }, [message]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        Preview(null);
+        ShareSet(null);
+        Move(null);
+        setInputDialog(null);
+        setConfirmDialog(null);
+        MenuSet(null);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const own = files.filter((f) => f.owner_id === uid);
   const used = own.reduce((a, f) => a + Number(f.size_bytes), 0);
@@ -155,12 +186,64 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
   async function change(f: F, action: string, n?: string, d?: string | null) {
     await run(async () => {
       if (action === 'delete') {
-        if (!confirm(`Permanently delete ${f.name}?`)) return;
         check(await s.storage.from('vault').remove([f.storage_path]));
       }
       check(await s.rpc('change_file', { p_id: f.id, p_action: action, p_name: n ?? null, p_folder: d ?? null }));
-      notify('File updated');
+      notify(action === 'delete' ? 'File permanently deleted' : action === 'trash' ? 'Moved to trash' : action === 'restore' ? 'File restored' : 'File updated');
     });
+  }
+
+  async function handleInputSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = inputValue.trim();
+    if (!trimmed || !inputDialog) return;
+
+    const current = inputDialog;
+    setInputDialog(null);
+
+    if (current.kind === 'new-folder') {
+      await run(async () => {
+        check(await s.from('folders').insert({ name: trimmed, parent_id: folder, owner_id: uid }));
+        notify('Folder created');
+      });
+    } else if (current.kind === 'rename-folder') {
+      if (trimmed === current.folder.name) return;
+      await run(async () => {
+        check(await s.from('folders').update({ name: trimmed }).eq('id', current.folder.id));
+        notify('Folder renamed');
+      });
+    } else if (current.kind === 'rename-file') {
+      if (trimmed === current.file.name) return;
+      await change(current.file, 'rename', trimmed);
+    }
+  }
+
+  async function handleConfirmAction() {
+    if (!confirmDialog) return;
+    const current = confirmDialog;
+    setConfirmDialog(null);
+
+    if (current.kind === 'trash-file') {
+      await change(current.file, 'trash');
+    } else if (current.kind === 'delete-file') {
+      await change(current.file, 'delete');
+    } else if (current.kind === 'delete-folder') {
+      await run(async () => {
+        check(await s.from('folders').delete().eq('id', current.folder.id));
+        notify('Folder deleted');
+      });
+    } else if (current.kind === 'empty-trash') {
+      await run(async () => {
+        const paths = current.files.map((f) => f.storage_path).filter(Boolean);
+        if (paths.length) {
+          check(await s.storage.from('vault').remove(paths));
+        }
+        for (const f of current.files) {
+          check(await s.rpc('change_file', { p_id: f.id, p_action: 'delete', p_name: null, p_folder: null }));
+        }
+        notify(`Emptied ${current.files.length} item${current.files.length === 1 ? '' : 's'} from trash`);
+      });
+    }
   }
 
   async function fav(id: string, dir = false) {
@@ -185,10 +268,11 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
     catch (e) { notify(String(e)); }
   }
 
-  function go(v: string) { Section(v); FolderSet(null); SearchSet(''); Mobile(false); }
+  function go(v: string) { Section(v); FolderSet(null); SearchSet(''); MenuSet(null); Mobile(false); }
 
   const isCollapsed = collapsed && !mobile;
   const initial = email[0]?.toUpperCase() || 'U';
+  const hasModal = Boolean(preview || share || move || inputDialog || confirmDialog);
 
   return (
     <div className="flex h-dvh overflow-hidden bg-[#f5f6fb] text-slate-900 dark:bg-[#0b1020] dark:text-slate-100">
@@ -196,7 +280,6 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
 
       {/* Sidebar */}
       <aside className={`fixed md:static inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-slate-200/80 bg-white/95 backdrop-blur-xl transition-all duration-300 dark:border-white/10 dark:bg-[#10172a]/95 ${isCollapsed ? 'md:w-[80px] md:px-3 md:py-5' : 'w-[268px] p-5'} ${mobile ? 'flex w-[268px] p-5' : 'hidden md:flex'}`}>
-        {/* Fixed Top: Brand + Upload */}
         <div className="shrink-0">
           <div className={`mb-6 flex items-center ${isCollapsed ? 'justify-center' : 'gap-3 px-1'}`}>
             <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-500 text-white shadow-lg shadow-indigo-500/25"><Cloud size={24} /></div>
@@ -219,7 +302,6 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
           </Button>
         </div>
 
-        {/* Scrollable Middle: Nav + Storage Overview */}
         <div className="mt-5 min-h-0 flex-1 overflow-y-auto pr-0.5 space-y-6">
           <div>
             {!isCollapsed && <p className="mb-2.5 px-3 text-[10px] font-bold uppercase tracking-[.2em] text-slate-400">Workspace</p>}
@@ -250,7 +332,6 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
           )}
         </div>
 
-        {/* Fixed Bottom: Account + Sign out (stacks cleanly when collapsed) */}
         <div className={`mt-3 shrink-0 border-t border-slate-200/80 pt-3 dark:border-white/10 flex items-center ${isCollapsed ? 'flex-col gap-3' : 'gap-2.5 px-1'}`}>
           <button
             onClick={() => go('Settings')}
@@ -300,9 +381,28 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
               </div>
               {section === 'My drive' && (
                 <div className="flex gap-2">
-                  <Button variant="outline" disabled={busy} className="h-11 rounded-xl border-slate-200 bg-white px-4 dark:border-white/10 dark:bg-white/5" onClick={() => { const n = prompt('Folder name'); if (n?.trim()) void run(async () => { check(await s.from('folders').insert({ name: n.trim(), parent_id: folder, owner_id: uid })); notify('Folder created'); }); }}><span className="flex items-center gap-2"><Folder size={17} /> New folder</span></Button>
-                  <Button disabled={busy} className="h-11 rounded-xl bg-violet-600 px-4 text-white hover:bg-violet-700" onClick={() => picker.current?.click()}><span className="flex items-center gap-2"><Upload size={17} /> Upload</span></Button>
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    className="h-11 rounded-xl border-slate-200 bg-white px-4 dark:border-white/10 dark:bg-white/5"
+                    onClick={() => { setInputValue(''); setInputDialog({ kind: 'new-folder' }); }}
+                  >
+                    <span className="flex items-center gap-2"><Folder size={17} /> New folder</span>
+                  </Button>
+                  <Button disabled={busy} className="h-11 rounded-xl bg-violet-600 px-4 text-white hover:bg-violet-700" onClick={() => picker.current?.click()}>
+                    <span className="flex items-center gap-2"><Upload size={17} /> Upload</span>
+                  </Button>
                 </div>
+              )}
+              {section === 'Trash' && visible.length > 0 && (
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  className="h-11 rounded-xl border-rose-200 bg-rose-50 px-4 text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+                  onClick={() => setConfirmDialog({ kind: 'empty-trash', files: visible })}
+                >
+                  <span className="flex items-center gap-2"><Trash2 size={17} /> Empty trash</span>
+                </Button>
               )}
             </div>
 
@@ -375,9 +475,23 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                           <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-500 dark:bg-amber-500/10"><Folder size={23} /></div>
                           <span className="truncate text-sm font-semibold">{d.name}</span>
                         </button>
-                        <button className="text-slate-400 hover:text-amber-500" title="Favorite" onClick={() => void fav(d.id, true)}><Star size={16} fill={favorite(d.id) ? 'currentColor' : 'none'} /></button>
-                        <button className="text-slate-400 hover:text-violet-500" title="Rename folder" onClick={() => { const n = prompt('Folder name', d.name); if (n?.trim()) void run(async () => { check(await s.from('folders').update({ name: n.trim() }).eq('id', d.id)); }); }}>✎</button>
-                        <button className="text-slate-400 hover:text-rose-500" title="Delete empty folder" onClick={() => { if (confirm('Delete this empty folder?')) void run(async () => { check(await s.from('folders').delete().eq('id', d.id)); }); }}><Trash2 size={16} /></button>
+                        <button className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-white/10" title="Favorite" aria-label="Favorite folder" onClick={() => void fav(d.id, true)}><Star size={16} fill={favorite(d.id) ? 'currentColor' : 'none'} /></button>
+                        <button
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-violet-500 dark:hover:bg-white/10"
+                          title="Rename folder"
+                          aria-label="Rename folder"
+                          onClick={() => { setInputValue(d.name); setInputDialog({ kind: 'rename-folder', folder: d }); }}
+                        >
+                          <Pencil size={15} />
+                        </button>
+                        <button
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-rose-500 dark:hover:bg-white/10"
+                          title="Delete empty folder"
+                          aria-label="Delete empty folder"
+                          onClick={() => setConfirmDialog({ kind: 'delete-folder', folder: d })}
+                        >
+                          <Trash2 size={16} />
+                        </button>
                       </div>
                     ))}
                     {visible.map((f) => {
@@ -397,9 +511,30 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                           {menu === f.id && (
                             <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3 text-xs dark:border-white/10">
                               {section === 'Trash' ? (
-                                <>{f.ready && <button className="rounded-lg bg-emerald-50 px-3 py-2 font-medium text-emerald-700" onClick={() => void change(f, 'restore')}>Restore</button>}<button className="rounded-lg bg-rose-50 px-3 py-2 font-medium text-rose-700" onClick={() => void change(f, 'delete')}>Delete forever</button></>
+                                <>
+                                  {f.ready && <button className="rounded-lg bg-emerald-50 px-3 py-2 font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300" onClick={() => { MenuSet(null); void change(f, 'restore'); }}>Restore</button>}
+                                  <button className="rounded-lg bg-rose-50 px-3 py-2 font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300" onClick={() => { MenuSet(null); setConfirmDialog({ kind: 'delete-file', file: f }); }}>Delete forever</button>
+                                </>
                               ) : (
-                                <><button className="secondary" onClick={() => void open(f, true)}>Download</button><button className="secondary" onClick={() => void fav(f.id)}>{favorite(f.id) ? 'Unfavorite' : 'Favorite'}</button>{editable(f) && <button className="secondary" onClick={() => { const n = prompt('New name', f.name); if (n?.trim()) void change(f, 'rename', n.trim()); }}>Rename</button>}{f.owner_id === uid && <><button className="secondary" onClick={() => { Move(f); Target(f.folder_id || ''); }}>Move</button><button className="secondary" onClick={() => { ShareSet(f); Recipient(''); }}>Share</button><button className="secondary" onClick={() => { if (confirm('Move to trash?')) void change(f, 'trash'); }}>Trash</button></>}</>
+                                <>
+                                  <button className="secondary" onClick={() => { MenuSet(null); void open(f, true); }}>Download</button>
+                                  <button className="secondary" onClick={() => { MenuSet(null); void fav(f.id); }}>{favorite(f.id) ? 'Unfavorite' : 'Favorite'}</button>
+                                  {editable(f) && (
+                                    <button
+                                      className="secondary"
+                                      onClick={() => { MenuSet(null); setInputValue(f.name); setInputDialog({ kind: 'rename-file', file: f }); }}
+                                    >
+                                      Rename
+                                    </button>
+                                  )}
+                                  {f.owner_id === uid && (
+                                    <>
+                                      <button className="secondary" onClick={() => { MenuSet(null); Move(f); Target(f.folder_id || ''); }}>Move</button>
+                                      <button className="secondary" onClick={() => { MenuSet(null); ShareSet(f); Recipient(''); }}>Share</button>
+                                      <button className="secondary text-rose-600 dark:text-rose-400" onClick={() => { MenuSet(null); setConfirmDialog({ kind: 'trash-file', file: f }); }}>Trash</button>
+                                    </>
+                                  )}
+                                </>
                               )}
                             </div>
                           )}
@@ -435,39 +570,163 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
 
       {message && <div role="status" className="fixed bottom-5 right-5 z-50 max-w-[90vw] rounded-2xl border border-slate-200 bg-white px-5 py-4 text-sm font-medium shadow-2xl dark:border-white/10 dark:bg-[#182139]">{message}<button className="ml-4 text-slate-400" onClick={() => Msg('')}>×</button></div>}
 
-      {(preview || share || move) && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/65 p-3 backdrop-blur-sm md:p-6">
-          <section role="dialog" aria-modal="true" className="max-h-[92vh] w-full max-w-4xl overflow-auto rounded-3xl border border-white/10 bg-white p-5 shadow-2xl dark:bg-[#111a2e] md:p-6">
-            <div className="mb-5 flex items-center justify-between gap-3">
-              <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">TAGO preview</p><h2 className="mt-1 truncate font-bold">{preview?.file.name || share?.name || move?.name}</h2></div>
-              <button className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10" aria-label="Close dialog" onClick={() => { Preview(null); ShareSet(null); Move(null); }}><X /></button>
-            </div>
-            {preview && (
-              <>
-                {preview.file.mime_type.startsWith('image/') ? <img src={preview.url} alt={preview.file.name} className="mx-auto max-h-[65vh] rounded-xl object-contain" /> : preview.file.mime_type.startsWith('video/') ? <video controls src={preview.url} className="max-h-[65vh] w-full rounded-xl bg-black" /> : preview.file.mime_type.startsWith('audio/') ? <audio controls src={preview.url} className="w-full" /> : preview.file.mime_type === 'application/pdf' ? <iframe title={preview.file.name} src={preview.url} className="h-[65vh] w-full rounded-xl border border-slate-200 bg-slate-100 dark:border-white/10" /> : <p className="rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500 dark:bg-white/5">This format requires a compatible local application. Download to open.</p>}
-                <Button className="mt-4 rounded-xl bg-violet-600 text-white" onClick={() => void open(preview.file, true)}><span className="flex items-center gap-2"><Upload size={16} /> Download file</span></Button>
-              </>
-            )}
-            {share && (
-              <>
-                <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void run(async () => { check(await s.rpc('share_file', { p_id: share.id, p_email: recipient, p_permission: permission })); Recipient(''); notify('Sharing permission saved'); }); }}>
-                  <label className="grid gap-2 text-sm font-medium">Registered recipient email<input type="email" required className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-white/10 dark:bg-white/5" value={recipient} onChange={(e) => Recipient(e.target.value)} /></label>
-                  <select className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-white/10 dark:bg-white/5" value={permission} onChange={(e) => Permission(e.target.value)}><option value="viewer">Viewer — preview and download</option><option value="editor">Editor — also rename</option></select>
-                  <Button disabled={busy} className="rounded-xl bg-violet-600 text-white">Share file</Button>
-                </form>
-                <h3 className="mt-6 font-semibold">Existing access</h3>
-                {shares.filter((x) => x.file_id === share.id).map((x) => (
-                  <div key={x.recipient_id} className="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-3 text-xs dark:border-white/10"><span>{x.recipient_id} · {x.permission}</span><button className="font-semibold text-rose-500" onClick={() => void run(async () => { check(await s.from('file_shares').delete().eq('file_id', x.file_id).eq('recipient_id', x.recipient_id)); notify('Access revoked'); })}>Revoke access</button></div>
-                ))}
-              </>
-            )}
-            {move && (
-              <div className="grid gap-4">
-                <label className="grid gap-2 text-sm font-medium">Destination folder<select className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-white/10 dark:bg-white/5" value={target} onChange={(e) => Target(e.target.value)}><option value="">My drive (root)</option>{folders.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-                <Button className="rounded-xl bg-violet-600 text-white" onClick={() => { void change(move, 'move', undefined, target || null); Move(null); }}>Move here</Button>
+      {hasModal && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-slate-950/65 p-3 backdrop-blur-sm md:p-6"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              Preview(null);
+              ShareSet(null);
+              Move(null);
+              setInputDialog(null);
+              setConfirmDialog(null);
+            }
+          }}
+        >
+          {(preview || share || move) && (
+            <section role="dialog" aria-modal="true" className="max-h-[92vh] w-full max-w-4xl overflow-auto rounded-3xl border border-white/10 bg-white p-5 shadow-2xl dark:bg-[#111a2e] md:p-6">
+              <div className="mb-5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">
+                    {preview ? 'TAGO preview' : share ? 'Share access' : 'Move file'}
+                  </p>
+                  <h2 className="mt-1 truncate font-bold">{preview?.file.name || share?.name || move?.name}</h2>
+                </div>
+                <button className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10" aria-label="Close dialog" onClick={() => { Preview(null); ShareSet(null); Move(null); }}><X /></button>
               </div>
-            )}
-          </section>
+              {preview && (
+                <>
+                  {preview.file.mime_type.startsWith('image/') ? <img src={preview.url} alt={preview.file.name} className="mx-auto max-h-[65vh] rounded-xl object-contain" /> : preview.file.mime_type.startsWith('video/') ? <video controls src={preview.url} className="max-h-[65vh] w-full rounded-xl bg-black" /> : preview.file.mime_type.startsWith('audio/') ? <audio controls src={preview.url} className="w-full" /> : preview.file.mime_type === 'application/pdf' ? <iframe title={preview.file.name} src={preview.url} className="h-[65vh] w-full rounded-xl border border-slate-200 bg-slate-100 dark:border-white/10" /> : <p className="rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500 dark:bg-white/5">This format requires a compatible local application. Download to open.</p>}
+                  <Button className="mt-4 rounded-xl bg-violet-600 text-white" onClick={() => void open(preview.file, true)}><span className="flex items-center gap-2"><Upload size={16} /> Download file</span></Button>
+                </>
+              )}
+              {share && (
+                <>
+                  <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void run(async () => { check(await s.rpc('share_file', { p_id: share.id, p_email: recipient, p_permission: permission })); Recipient(''); notify('Sharing permission saved'); }); }}>
+                    <label className="grid gap-2 text-sm font-medium">Registered recipient email<input type="email" required className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-white/10 dark:bg-white/5" value={recipient} onChange={(e) => Recipient(e.target.value)} /></label>
+                    <select className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-white/10 dark:bg-white/5" value={permission} onChange={(e) => Permission(e.target.value)}><option value="viewer">Viewer — preview and download</option><option value="editor">Editor — also rename</option></select>
+                    <Button disabled={busy} className="rounded-xl bg-violet-600 text-white">Share file</Button>
+                  </form>
+                  <h3 className="mt-6 font-semibold">Existing access</h3>
+                  {shares.filter((x) => x.file_id === share.id).map((x) => (
+                    <div key={x.recipient_id} className="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-3 text-xs dark:border-white/10"><span>{x.recipient_id} · {x.permission}</span><button className="font-semibold text-rose-500" onClick={() => void run(async () => { check(await s.from('file_shares').delete().eq('file_id', x.file_id).eq('recipient_id', x.recipient_id)); notify('Access revoked'); })}>Revoke access</button></div>
+                  ))}
+                </>
+              )}
+              {move && (
+                <div className="grid gap-4">
+                  <label className="grid gap-2 text-sm font-medium">Destination folder<select className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-white/10 dark:bg-white/5" value={target} onChange={(e) => Target(e.target.value)}><option value="">My drive (root)</option>{folders.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+                  <Button className="rounded-xl bg-violet-600 text-white" onClick={() => { void change(move, 'move', undefined, target || null); Move(null); }}>Move here</Button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {inputDialog && (
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="input-dialog-title"
+              className="w-full max-w-md rounded-3xl border border-slate-200/80 bg-white p-6 shadow-2xl dark:border-white/10 dark:bg-[#111a2e]"
+            >
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">
+                    {inputDialog.kind === 'new-folder' ? 'Create space' : 'Rename item'}
+                  </p>
+                  <h2 id="input-dialog-title" className="mt-1 text-lg font-bold">
+                    {inputDialog.kind === 'new-folder'
+                      ? 'New folder'
+                      : inputDialog.kind === 'rename-folder'
+                        ? 'Rename folder'
+                        : 'Rename file'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+                  aria-label="Close dialog"
+                  onClick={() => setInputDialog(null)}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <form onSubmit={(e) => void handleInputSubmit(e)} className="grid gap-4">
+                <label className="grid gap-2 text-sm font-medium">
+                  {inputDialog.kind === 'new-folder' ? 'Folder name' : 'New name'}
+                  <input
+                    autoFocus
+                    type="text"
+                    required
+                    placeholder={inputDialog.kind === 'new-folder' ? 'e.g. Project assets' : 'Enter name'}
+                    value={inputValue}
+                    onChange={(e) => setInputValue(e.target.value)}
+                    className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm outline-none transition focus:border-violet-500 focus:bg-white focus:ring-4 focus:ring-violet-500/10 dark:border-white/10 dark:bg-white/5 dark:focus:bg-white/10"
+                  />
+                </label>
+                <div className="flex justify-end gap-2 pt-1">
+                  <Button type="button" variant="outline" className="rounded-xl" onClick={() => setInputDialog(null)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={busy || !inputValue.trim()} className="rounded-xl bg-violet-600 text-white hover:bg-violet-700">
+                    {inputDialog.kind === 'new-folder' ? 'Create folder' : 'Save name'}
+                  </Button>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {confirmDialog && (
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="confirm-dialog-title"
+              className="w-full max-w-md rounded-3xl border border-slate-200/80 bg-white p-6 shadow-2xl dark:border-white/10 dark:bg-[#111a2e]"
+            >
+              <div className="flex items-start gap-3.5">
+                <div className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl ${confirmDialog.kind === 'trash-file' ? 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300' : 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-300'}`}>
+                  <AlertTriangle size={21} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h2 id="confirm-dialog-title" className="text-lg font-bold">
+                    {confirmDialog.kind === 'trash-file'
+                      ? 'Move to trash?'
+                      : confirmDialog.kind === 'delete-file'
+                        ? 'Delete permanently?'
+                        : confirmDialog.kind === 'delete-folder'
+                          ? 'Delete empty folder?'
+                          : 'Empty trash?'}
+                  </h2>
+                  <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+                    {confirmDialog.kind === 'trash-file'
+                      ? `“${confirmDialog.file.name}” will be moved to Trash. You can restore it anytime before permanent deletion.`
+                      : confirmDialog.kind === 'delete-file'
+                        ? `“${confirmDialog.file.name}” will be permanently removed from your storage and cannot be recovered.`
+                        : confirmDialog.kind === 'delete-folder'
+                          ? `Folder “${confirmDialog.folder.name}” will be deleted. Folders must be empty before deleting.`
+                          : `All ${confirmDialog.files.length} item${confirmDialog.files.length === 1 ? '' : 's'} in Trash will be permanently deleted and cannot be recovered.`}
+                  </p>
+                </div>
+              </div>
+              <div className="mt-6 flex justify-end gap-2">
+                <Button type="button" variant="outline" className="rounded-xl" onClick={() => setConfirmDialog(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleConfirmAction()}
+                  className={`rounded-xl text-white ${confirmDialog.kind === 'trash-file' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-rose-600 hover:bg-rose-700'}`}
+                >
+                  {confirmDialog.kind === 'trash-file'
+                    ? 'Move to trash'
+                    : confirmDialog.kind === 'empty-trash'
+                      ? 'Empty trash'
+                      : 'Delete forever'}
+                </Button>
+              </div>
+            </section>
+          )}
         </div>
       )}
     </div>
