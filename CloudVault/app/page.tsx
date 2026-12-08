@@ -6,7 +6,6 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
-  Cloud,
   Eye,
   EyeOff,
   Loader2,
@@ -135,9 +134,7 @@ function AuthCard() {
   return (
     <section className="relative w-full max-w-md rounded-2xl border border-slate-200/80 bg-white/95 p-7 shadow-xl shadow-indigo-950/5 backdrop-blur-sm sm:p-9">
       <div className="flex items-center gap-3">
-        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/25">
-          <Cloud className="h-6 w-6" />
-        </div>
+        <img src="/tago-logo.png" alt="TAGO logo" className="h-11 w-11 rounded-xl object-cover shadow-md shadow-indigo-500/20" />
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900">TAGO</h1>
           <p className="text-xs text-slate-500">Your files, wherever you go.</p>
