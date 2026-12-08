@@ -4,14 +4,20 @@ import {
   AlertTriangle, Cloud, Folder, FileText, Image, Film, Music, Archive,
   HardDrive, Star, Clock, Trash2, Users, Settings, Menu, Upload, Plus,
   Search, Grid2X2, List, LogOut, ChevronRight, MoreHorizontal, Pencil, X,
+  Share2, Link2, Copy,
 } from 'lucide-react';
 import { browser } from '@/lib/supabase';
 import { Button } from './ui/button';
 
 type F = { id: string; owner_id: string; folder_id: string | null; name: string; storage_path: string; size_bytes: number; mime_type: string; created_at: string; updated_at: string; trashed_at: string | null; ready: boolean };
-type D = { id: string; parent_id: string | null; name: string };
+type D = { id: string; owner_id: string; parent_id: string | null; name: string };
 type Fav = { id: string; file_id: string | null; folder_id: string | null };
 type Share = { file_id: string; recipient_id: string; permission: string };
+type FolderShare = { folder_id: string; recipient_id: string; permission: string };
+type ShareLink = { id: string; token: string; file_id: string | null; folder_id: string | null; expires_at: string | null; revoked_at: string | null; has_passcode: boolean; created_at: string };
+type Collab = { recipient_id: string; email: string | null; display_name: string | null; permission: string };
+type ShareTarget = { kind: 'file'; file: F } | { kind: 'folder'; folder: D } | null;
+type Role = 'owner' | 'editor' | 'viewer' | null;
 type Act = { id: number; action: string; item_name: string; created_at: string };
 
 type InputDialogState =
@@ -28,8 +34,19 @@ type ConfirmDialogState =
   | null;
 
 const bytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
-const nav = [['My drive', HardDrive], ['Recent', Clock], ['Favorites', Star], ['Shared with me', Users], ['Trash', Trash2], ['Settings', Settings]] as const;
+const nav = [['My drive', HardDrive], ['Recent', Clock], ['Favorites', Star], ['Shared with me', Users], ['Shared by me', Share2], ['Trash', Trash2], ['Settings', Settings]] as const;
 const fileIcon = (f: F) => f.mime_type.startsWith('image/') ? Image : f.mime_type.startsWith('video/') ? Film : f.mime_type.startsWith('audio/') ? Music : f.name.endsWith('.zip') ? Archive : FileText;
+const EXPIRY: Record<string, number | null> = { '24h': 24, '7d': 168, '30d': 720, never: null };
+const linkExpired = (l: ShareLink) => !!l.expires_at && new Date(l.expires_at).getTime() <= Date.now();
+const linkActive = (l: ShareLink) => !l.revoked_at && !linkExpired(l);
+const linkStatus = (l: ShareLink) => linkExpired(l) ? 'Expired' : l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'Never expires';
+const linkUrl = (token: string) => `${typeof window === 'undefined' ? '' : window.location.origin}/s/${token}`;
+const field = 'h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm dark:border-white/10 dark:bg-white/5';
+const miniSelect = 'h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-white/10 dark:bg-[#151d31]';
+const tones = { violet: 'bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300', emerald: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300', amber: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' };
+function Badge({ tone, children }: { tone: keyof typeof tones; children: React.ReactNode }) {
+  return <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${tones[tone]}`}>{children}</span>;
+}
 function check<T>(r: { data: T; error: { message: string } | null }): T { if (r.error) throw new Error(r.error.message); return r.data; }
 
 export default function Workspace({ uid, email }: { uid: string; email: string }) {
@@ -38,6 +55,8 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
   const [folders, Dset] = useState<D[]>([]);
   const [favorites, Favset] = useState<Fav[]>([]);
   const [shares, Shset] = useState<Share[]>([]);
+  const [folderShares, FShset] = useState<FolderShare[]>([]);
+  const [links, Linkset] = useState<ShareLink[]>([]);
   const [activities, Aset] = useState<Act[]>([]);
   const [section, Section] = useState('My drive');
   const [folder, FolderSet] = useState<string | null>(null);
@@ -55,7 +74,10 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
   const [mobile, Mobile] = useState(false);
   const [preview, Preview] = useState<{ file: F; url: string } | null>(null);
   const [menu, MenuSet] = useState<string | null>(null);
-  const [share, ShareSet] = useState<F | null>(null);
+  const [share, ShareSet] = useState<ShareTarget>(null);
+  const [collabs, Collabs] = useState<Collab[]>([]);
+  const [linkExpiry, LinkExpiry] = useState('7d');
+  const [linkPass, LinkPass] = useState('');
   const [recipient, Recipient] = useState('');
   const [permission, Permission] = useState('viewer');
   const [move, Move] = useState<F | null>(null);
@@ -71,9 +93,11 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
       s.from('folders').select('*'),
       s.from('favorites').select('*'),
       s.from('file_shares').select('*'),
+      s.from('folder_shares').select('*'),
+      s.from('share_links').select('id,token,file_id,folder_id,expires_at,revoked_at,has_passcode,created_at').order('created_at', { ascending: false }),
       s.from('activity_logs').select('*').order('created_at', { ascending: false }).limit(12),
     ]);
-    Fset(check(r[0]) || []); Dset(check(r[1]) || []); Favset(check(r[2]) || []); Shset(check(r[3]) || []); Aset(check(r[4]) || []);
+    Fset(check(r[0]) || []); Dset(check(r[1]) || []); Favset(check(r[2]) || []); Shset(check(r[3]) || []); FShset(check(r[4]) || []); Linkset(check(r[5]) || []); Aset(check(r[6]) || []);
   }
   function notify(t: string) { Msg(t); }
   async function run(fn: () => Promise<void>) {
@@ -122,27 +146,83 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const own = files.filter((f) => f.owner_id === uid);
+  useEffect(() => {
+    if (!share) { Collabs([]); return; }
+    let dead = false;
+    void (async () => {
+      try {
+        const r = share.kind === 'file'
+          ? await s.rpc('get_file_shares_details', { p_file_id: share.file.id })
+          : await s.rpc('get_folder_shares_details', { p_folder_id: share.folder.id });
+        const data = check(r) as Collab[] | null;
+        if (!dead) Collabs(data || []);
+      } catch (e) { if (!dead) notify(e instanceof Error ? e.message : String(e)); }
+    })();
+    return () => { dead = true; };
+  }, [s, share, shares, folderShares]);
+
+  const mine = (x: { owner_id: string }) => x.owner_id === uid;
+  const own = files.filter(mine);
+  const ownFolders = folders.filter(mine);
   const used = own.reduce((a, f) => a + Number(f.size_bytes), 0);
   const favorite = (id: string) => favorites.some((x) => x.file_id === id || x.folder_id === id);
-  const editable = (f: F) => f.owner_id === uid || shares.some((x) => x.file_id === f.id && x.recipient_id === uid && x.permission === 'editor');
+  function folderRole(id: string | null): Role {
+    let cur = id; let best: Role = null; const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const d = folders.find((x) => x.id === cur);
+      if (!d) break;
+      if (d.owner_id === uid) return 'owner';
+      const sh = folderShares.find((x) => x.folder_id === cur && x.recipient_id === uid);
+      if (sh?.permission === 'editor') return 'editor';
+      if (sh) best = 'viewer';
+      cur = d.parent_id;
+    }
+    return best;
+  }
+  function fileRole(f: F): Role {
+    if (f.owner_id === uid) return 'owner';
+    const direct = shares.find((x) => x.file_id === f.id && x.recipient_id === uid)?.permission;
+    const inherited = folderRole(f.folder_id);
+    if (direct === 'editor' || inherited === 'editor' || inherited === 'owner') return 'editor';
+    return direct || inherited ? 'viewer' : null;
+  }
+  const canEdit = (r: Role) => r === 'owner' || r === 'editor';
+  const editable = (f: F) => canEdit(fileRole(f));
+  const fileIsShared = (f: F) => shares.some((x) => x.file_id === f.id) || links.some((l) => l.file_id === f.id && linkActive(l));
+  const folderIsShared = (d: D) => folderShares.some((x) => x.folder_id === d.id) || links.some((l) => l.folder_id === d.id && linkActive(l));
+  const q = search.toLowerCase();
+  const sharedRootFile = (f: F) => !f.folder_id || !folders.some((d) => d.id === f.folder_id);
+  const sharedRootDir = (d: D) => !d.parent_id || !folders.some((p) => p.id === d.parent_id);
 
   const visible = files
     .filter((f) => {
-      if (section === 'Trash') return f.owner_id === uid && (!!f.trashed_at || !f.ready);
+      if (section === 'Trash') return mine(f) && (!!f.trashed_at || !f.ready);
       if (!f.ready || f.trashed_at) return false;
-      if (section === 'Shared with me') return f.owner_id !== uid;
+      if (section === 'Shared with me') return !mine(f) && (search ? true : folder === null ? sharedRootFile(f) : f.folder_id === folder);
+      if (section === 'Shared by me') return mine(f) && fileIsShared(f);
       if (section === 'Favorites') return favorite(f.id);
-      if (section === 'Recent') return f.owner_id === uid;
-      return f.owner_id === uid && (search ? true : f.folder_id === folder);
+      if (section === 'Recent') return mine(f);
+      return mine(f) && (search ? true : f.folder_id === folder);
     })
-    .filter((f) => f.name.toLowerCase().includes(search.toLowerCase()) && (filter === 'all' || f.mime_type.startsWith(filter) || f.name.toLowerCase().endsWith('.' + filter)))
+    .filter((f) => f.name.toLowerCase().includes(q) && (filter === 'all' || f.mime_type.startsWith(filter) || f.name.toLowerCase().endsWith('.' + filter)))
     .sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name) : sort === 'size' ? b.size_bytes - a.size_bytes : b.updated_at.localeCompare(a.updated_at));
 
-  const dirs = folders.filter((d) => (section === 'My drive' ? (search ? true : d.parent_id === folder) : section === 'Favorites' ? favorite(d.id) : false) && d.name.toLowerCase().includes(search.toLowerCase()));
+  const dirs = folders.filter((d) => {
+    if (!d.name.toLowerCase().includes(q)) return false;
+    if (section === 'My drive') return mine(d) && (search ? true : d.parent_id === folder);
+    if (section === 'Shared with me') return !mine(d) && (search ? true : folder === null ? sharedRootDir(d) : d.parent_id === folder);
+    if (section === 'Shared by me') return mine(d) && folderIsShared(d);
+    if (section === 'Favorites') return favorite(d.id);
+    return false;
+  });
   const chain: D[] = [];
   let parent = folders.find((d) => d.id === folder);
   while (parent && !chain.some((d) => d.id === parent?.id)) { chain.unshift(parent); parent = folders.find((d) => d.id === parent?.parent_id); }
+
+  const badgeFor = (owned: boolean, shared: boolean, role: Role) =>
+    owned ? (shared ? <Badge tone="violet">Shared</Badge> : null)
+      : role ? <Badge tone={role === 'editor' ? 'emerald' : 'amber'}>{role === 'editor' ? 'Editor' : 'Viewer'}</Badge> : null;
 
   async function upload(list: FileList | File[]) {
     if (busy) return;
@@ -209,12 +289,14 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
     } else if (current.kind === 'rename-folder') {
       if (trimmed === current.folder.name) return;
       await run(async () => {
-        check(await s.from('folders').update({ name: trimmed }).eq('id', current.folder.id));
+        if (current.folder.owner_id === uid) check(await s.from('folders').update({ name: trimmed }).eq('id', current.folder.id));
+        else check(await s.rpc('rename_item', { p_kind: 'folder', p_id: current.folder.id, p_name: trimmed }));
         notify('Folder renamed');
       });
     } else if (current.kind === 'rename-file') {
       if (trimmed === current.file.name) return;
-      await change(current.file, 'rename', trimmed);
+      if (current.file.owner_id === uid) await change(current.file, 'rename', trimmed);
+      else await run(async () => { check(await s.rpc('rename_item', { p_kind: 'file', p_id: current.file.id, p_name: trimmed })); notify('File renamed'); });
     }
   }
 
@@ -245,6 +327,73 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
       });
     }
   }
+
+  async function addCollaborator(e: React.FormEvent) {
+    e.preventDefault();
+    if (!share) return;
+    const cur = share;
+    await run(async () => {
+      check(await (cur.kind === 'file'
+        ? s.rpc('share_file', { p_id: cur.file.id, p_email: recipient.trim(), p_permission: permission })
+        : s.rpc('share_folder', { p_id: cur.folder.id, p_email: recipient.trim(), p_permission: permission })));
+      Recipient('');
+      notify('Sharing permission saved');
+    });
+  }
+
+  async function changeCollab(c: Collab, perm: string) {
+    if (!share || perm === c.permission) return;
+    const cur = share;
+    await run(async () => {
+      const rows = check(cur.kind === 'file'
+        ? await s.from('file_shares').update({ permission: perm }).eq('file_id', cur.file.id).eq('recipient_id', c.recipient_id).select()
+        : await s.from('folder_shares').update({ permission: perm }).eq('folder_id', cur.folder.id).eq('recipient_id', c.recipient_id).select());
+      if (!rows?.length) throw new Error('Could not change permission');
+      notify(`Changed to ${perm}`);
+    });
+  }
+
+  async function removeCollab(c: Collab) {
+    if (!share) return;
+    const cur = share;
+    await run(async () => {
+      check(cur.kind === 'file'
+        ? await s.from('file_shares').delete().eq('file_id', cur.file.id).eq('recipient_id', c.recipient_id)
+        : await s.from('folder_shares').delete().eq('folder_id', cur.folder.id).eq('recipient_id', c.recipient_id));
+      notify('Access revoked');
+    });
+  }
+
+  async function copyLink(token: string) {
+    try { await navigator.clipboard.writeText(linkUrl(token)); notify('Link copied'); }
+    catch { notify(`Copy failed. Link: ${linkUrl(token)}`); }
+  }
+
+  async function createLink() {
+    if (!share) return;
+    const cur = share;
+    await run(async () => {
+      const token = check(await s.rpc('create_share_link', {
+        p_file_id: cur.kind === 'file' ? cur.file.id : null,
+        p_folder_id: cur.kind === 'folder' ? cur.folder.id : null,
+        p_expires_in_hours: EXPIRY[linkExpiry],
+        p_passcode: linkPass.trim() || null,
+      })) as string;
+      LinkPass('');
+      try { await navigator.clipboard.writeText(linkUrl(token)); notify('Link created and copied'); }
+      catch { notify(`Link created: ${linkUrl(token)}`); }
+    });
+  }
+
+  async function revokeLink(l: ShareLink) {
+    await run(async () => {
+      const rows = check(await s.from('share_links').update({ revoked_at: new Date().toISOString() }).eq('id', l.id).select('id'));
+      if (!rows?.length) throw new Error('Could not revoke link');
+      notify('Link revoked');
+    });
+  }
+
+  function openFolder(d: D) { Section(d.owner_id === uid ? 'My drive' : 'Shared with me'); FolderSet(d.id); SearchSet(''); }
 
   async function fav(id: string, dir = false) {
     await run(async () => {
@@ -424,8 +573,8 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                     {[
                       ['Total files', own.filter((f) => f.ready && !f.trashed_at).length, 'Files in your drive', FileText, 'from-violet-500 to-indigo-500'],
                       ['Storage used', bytes(used), 'Across your files', HardDrive, 'from-cyan-500 to-blue-500'],
-                      ['Folders', folders.length, 'Organized spaces', Folder, 'from-amber-400 to-orange-500'],
-                      ['Shared files', new Set(shares.filter((x) => own.some((f) => f.id === x.file_id)).map((x) => x.file_id)).size, 'Collaborations', Users, 'from-pink-500 to-rose-500'],
+                      ['Folders', ownFolders.length, 'Organized spaces', Folder, 'from-amber-400 to-orange-500'],
+                      ['Shared items', new Set([...shares.filter((x) => own.some((f) => f.id === x.file_id)).map((x) => x.file_id), ...folderShares.filter((x) => ownFolders.some((d) => d.id === x.folder_id)).map((x) => x.folder_id)]).size, 'Collaborations', Users, 'from-pink-500 to-rose-500'],
                     ].map(([k, v, sub, Icon, gradient]) => {
                       const I = Icon as typeof FileText;
                       return (
@@ -440,12 +589,15 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                   </div>
                 )}
 
+                {(section === 'My drive' || section === 'Shared with me') && (
+                  <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+                    <button className="font-semibold text-violet-600 hover:underline" onClick={() => FolderSet(null)}>{section}</button>
+                      {chain.map((d) => <span key={d.id} className="flex items-center gap-2 text-slate-400"><ChevronRight size={14} /><button className="font-medium text-slate-600 hover:text-violet-600 dark:text-slate-300" onClick={() => FolderSet(d.id)}>{d.name}</button></span>)}
+                  </div>
+                )}
+
                 {section === 'My drive' && (
                   <>
-                    <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
-                      <button className="font-semibold text-violet-600 hover:underline" onClick={() => FolderSet(null)}>My drive</button>
-                      {chain.map((d) => <span key={d.id} className="flex items-center gap-2 text-slate-400"><ChevronRight size={14} /><button className="font-medium text-slate-600 hover:text-violet-600 dark:text-slate-300" onClick={() => FolderSet(d.id)}>{d.name}</button></span>)}
-                    </div>
                     <div className="group mb-7 rounded-3xl border-2 border-dashed border-violet-200 bg-gradient-to-br from-violet-50 via-white to-indigo-50/70 px-5 py-7 text-center transition hover:border-violet-400 dark:border-violet-400/20 dark:from-violet-500/[.08] dark:via-white/[.02] dark:to-indigo-500/[.06]" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); void upload(e.dataTransfer.files); }}>
                       <div className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-white text-violet-600 shadow-sm dark:bg-white/10"><Upload size={22} /></div>
                       <p className="font-semibold">{busy ? `Uploading your files… ${progress}%` : 'Drop files here to upload'}</p>
@@ -469,31 +621,45 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                   <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-400 dark:border-white/10 dark:bg-white/[.03]">Loading your workspace…</div>
                 ) : (
                   <div className={view === 'grid' ? 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3' : 'grid gap-2'}>
-                    {dirs.map((d) => (
-                      <div key={d.id} className="group flex min-w-0 items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-violet-200 hover:shadow-md dark:border-white/10 dark:bg-white/[.04]">
-                        <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => { Section('My drive'); FolderSet(d.id); SearchSet(''); }}>
-                          <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-500 dark:bg-amber-500/10"><Folder size={23} /></div>
-                          <span className="truncate text-sm font-semibold">{d.name}</span>
-                        </button>
-                        <button className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-white/10" title="Favorite" aria-label="Favorite folder" onClick={() => void fav(d.id, true)}><Star size={16} fill={favorite(d.id) ? 'currentColor' : 'none'} /></button>
-                        <button
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-violet-500 dark:hover:bg-white/10"
-                          title="Rename folder"
-                          aria-label="Rename folder"
-                          onClick={() => { setInputValue(d.name); setInputDialog({ kind: 'rename-folder', folder: d }); }}
-                        >
-                          <Pencil size={15} />
-                        </button>
-                        <button
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-rose-500 dark:hover:bg-white/10"
-                          title="Delete empty folder"
-                          aria-label="Delete empty folder"
-                          onClick={() => setConfirmDialog({ kind: 'delete-folder', folder: d })}
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-                    ))}
+                    {dirs.map((d) => {
+                      const role = folderRole(d.id);
+                      const isOwner = d.owner_id === uid;
+                      return (
+                        <div key={d.id} className="group flex min-w-0 items-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-violet-200 hover:shadow-md dark:border-white/10 dark:bg-white/[.04]">
+                          <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => openFolder(d)}>
+                            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-500 dark:bg-amber-500/10"><Folder size={23} /></div>
+                            <span className="min-w-0">
+                              <span className="block truncate text-sm font-semibold">{d.name}</span>
+                              <span className="mt-1 block">{badgeFor(isOwner, folderIsShared(d), role)}</span>
+                            </span>
+                          </button>
+                          <button className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-white/10" title="Favorite" aria-label="Favorite folder" onClick={() => void fav(d.id, true)}><Star size={16} fill={favorite(d.id) ? 'currentColor' : 'none'} /></button>
+                          {isOwner && (
+                            <button className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-violet-500 dark:hover:bg-white/10" title="Share folder" aria-label="Share folder" onClick={() => { ShareSet({ kind: 'folder', folder: d }); Recipient(''); }}><Share2 size={15} /></button>
+                          )}
+                          {canEdit(role) && (
+                            <button
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-violet-500 dark:hover:bg-white/10"
+                              title="Rename folder"
+                              aria-label="Rename folder"
+                              onClick={() => { setInputValue(d.name); setInputDialog({ kind: 'rename-folder', folder: d }); }}
+                            >
+                              <Pencil size={15} />
+                            </button>
+                          )}
+                          {isOwner && (
+                            <button
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-rose-500 dark:hover:bg-white/10"
+                              title="Delete empty folder"
+                              aria-label="Delete empty folder"
+                              onClick={() => setConfirmDialog({ kind: 'delete-folder', folder: d })}
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                     {visible.map((f) => {
                       const Icon = fileIcon(f);
                       return (
@@ -504,6 +670,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                               <span className="min-w-0">
                                 <span className="block truncate text-sm font-semibold" title={f.name}>{f.name}</span>
                                 <span className="mt-1 block text-[11px] text-slate-400">{bytes(f.size_bytes)} · {new Date(f.updated_at).toLocaleDateString()}</span>
+                                {badgeFor(f.owner_id === uid, fileIsShared(f), fileRole(f)) && <span className="mt-1.5 block">{badgeFor(f.owner_id === uid, fileIsShared(f), fileRole(f))}</span>}
                               </span>
                             </button>
                             <button className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/10" aria-label="File actions" onClick={() => MenuSet(menu === f.id ? null : f.id)}><MoreHorizontal size={19} /></button>
@@ -530,7 +697,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                                   {f.owner_id === uid && (
                                     <>
                                       <button className="secondary" onClick={() => { MenuSet(null); Move(f); Target(f.folder_id || ''); }}>Move</button>
-                                      <button className="secondary" onClick={() => { MenuSet(null); ShareSet(f); Recipient(''); }}>Share</button>
+                                      <button className="secondary" onClick={() => { MenuSet(null); ShareSet({ kind: 'file', file: f }); Recipient(''); }}>Share</button>
                                       <button className="secondary text-rose-600 dark:text-rose-400" onClick={() => { MenuSet(null); setConfirmDialog({ kind: 'trash-file', file: f }); }}>Trash</button>
                                     </>
                                   )}
@@ -584,13 +751,13 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
           }}
         >
           {(preview || share || move) && (
-            <section role="dialog" aria-modal="true" className="max-h-[92vh] w-full max-w-4xl overflow-auto rounded-3xl border border-white/10 bg-white p-5 shadow-2xl dark:bg-[#111a2e] md:p-6">
+            <section role="dialog" aria-modal="true" className={`max-h-[92vh] w-full ${share ? 'max-w-2xl' : 'max-w-4xl'} overflow-auto rounded-3xl border border-white/10 bg-white p-5 shadow-2xl dark:bg-[#111a2e] md:p-6`}>
               <div className="mb-5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">
-                    {preview ? 'TAGO preview' : share ? 'Share access' : 'Move file'}
+                    {preview ? 'TAGO preview' : share ? (share.kind === 'file' ? 'Share file' : 'Share folder') : 'Move file'}
                   </p>
-                  <h2 className="mt-1 truncate font-bold">{preview?.file.name || share?.name || move?.name}</h2>
+                  <h2 className="mt-1 truncate font-bold">{preview?.file.name || (share ? (share.kind === 'file' ? share.file.name : share.folder.name) : '') || move?.name}</h2>
                 </div>
                 <button className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10" aria-label="Close dialog" onClick={() => { Preview(null); ShareSet(null); Move(null); }}><X /></button>
               </div>
@@ -601,21 +768,63 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                 </>
               )}
               {share && (
-                <>
-                  <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void run(async () => { check(await s.rpc('share_file', { p_id: share.id, p_email: recipient, p_permission: permission })); Recipient(''); notify('Sharing permission saved'); }); }}>
-                    <label className="grid gap-2 text-sm font-medium">Registered recipient email<input type="email" required className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-white/10 dark:bg-white/5" value={recipient} onChange={(e) => Recipient(e.target.value)} /></label>
-                    <select className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-white/10 dark:bg-white/5" value={permission} onChange={(e) => Permission(e.target.value)}><option value="viewer">Viewer — preview and download</option><option value="editor">Editor — also rename</option></select>
-                    <Button disabled={busy} className="rounded-xl bg-violet-600 text-white">Share file</Button>
+                <div className="grid gap-7">
+                  <form className="grid gap-3" onSubmit={(e) => void addCollaborator(e)}>
+                    <label className="grid gap-2 text-sm font-medium">Registered recipient email<input type="email" required className={field} value={recipient} onChange={(e) => Recipient(e.target.value)} /></label>
+                    <select aria-label="Permission" className={field} value={permission} onChange={(e) => Permission(e.target.value)}>
+                      <option value="viewer">Viewer — preview and download</option>
+                      <option value="editor">{share.kind === 'file' ? 'Editor — also rename' : 'Editor — also rename items inside'}</option>
+                    </select>
+                    <Button disabled={busy} className="rounded-xl bg-violet-600 text-white">{share.kind === 'file' ? 'Share file' : 'Share folder'}</Button>
                   </form>
-                  <h3 className="mt-6 font-semibold">Existing access</h3>
-                  {shares.filter((x) => x.file_id === share.id).map((x) => (
-                    <div key={x.recipient_id} className="flex flex-wrap justify-between gap-2 border-t border-slate-100 py-3 text-xs dark:border-white/10"><span>{x.recipient_id} · {x.permission}</span><button className="font-semibold text-rose-500" onClick={() => void run(async () => { check(await s.from('file_shares').delete().eq('file_id', x.file_id).eq('recipient_id', x.recipient_id)); notify('Access revoked'); })}>Revoke access</button></div>
-                  ))}
-                </>
+
+                  <section>
+                    <h3 className="mb-2 font-semibold">People with access</h3>
+                    {collabs.length ? collabs.map((c) => (
+                      <div key={c.recipient_id} className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 py-3 dark:border-white/10">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold">{c.display_name || c.email || 'Unknown user'}</p>
+                          {c.display_name && c.email && <p className="truncate text-xs text-slate-400">{c.email}</p>}
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <select aria-label={`Permission for ${c.display_name || c.email || 'user'}`} className={miniSelect} disabled={busy} value={c.permission} onChange={(e) => void changeCollab(c, e.target.value)}>
+                            <option value="viewer">Viewer</option>
+                            <option value="editor">Editor</option>
+                          </select>
+                          <button className="text-xs font-semibold text-rose-500 disabled:opacity-50" disabled={busy} onClick={() => void removeCollab(c)}>Remove</button>
+                        </div>
+                      </div>
+                    )) : <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-400 dark:bg-white/[.03]">Not shared with anyone yet.</p>}
+                  </section>
+
+                  <section>
+                    <h3 className="flex items-center gap-2 font-semibold"><Link2 size={16} /> Public link</h3>
+                    <p className="mt-1 text-xs text-slate-400">Anyone with the link can view and download. Links are read-only.</p>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <select aria-label="Link expiry" className={miniSelect} value={linkExpiry} onChange={(e) => LinkExpiry(e.target.value)}>
+                        <option value="24h">Expires in 24 hours</option><option value="7d">Expires in 7 days</option><option value="30d">Expires in 30 days</option><option value="never">Never expires</option>
+                      </select>
+                      <input aria-label="Optional passcode" type="text" autoComplete="off" placeholder="Passcode (optional)" className={`${miniSelect} min-w-0 flex-1`} value={linkPass} onChange={(e) => LinkPass(e.target.value)} />
+                      <Button disabled={busy} className="h-9 rounded-lg bg-violet-600 px-3 text-xs text-white" onClick={() => void createLink()}>Create link</Button>
+                    </div>
+                    {links.filter((l) => !l.revoked_at && (share.kind === 'file' ? l.file_id === share.file.id : l.folder_id === share.folder.id)).map((l) => (
+                      <div key={l.id} className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10">
+                        <div className="min-w-0">
+                          <p className="truncate font-mono text-[11px] text-slate-500">{linkUrl(l.token)}</p>
+                          <p className="mt-1 text-slate-400">{linkStatus(l)}{l.has_passcode ? ' · Passcode protected' : ''}</p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {linkActive(l) && <button className="flex items-center gap-1 font-semibold text-violet-600" onClick={() => void copyLink(l.token)}><Copy size={13} /> Copy</button>}
+                          <button className="font-semibold text-rose-500 disabled:opacity-50" disabled={busy} onClick={() => void revokeLink(l)}>Revoke</button>
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                </div>
               )}
               {move && (
                 <div className="grid gap-4">
-                  <label className="grid gap-2 text-sm font-medium">Destination folder<select className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-white/10 dark:bg-white/5" value={target} onChange={(e) => Target(e.target.value)}><option value="">My drive (root)</option>{folders.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+                  <label className="grid gap-2 text-sm font-medium">Destination folder<select className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-white/10 dark:bg-white/5" value={target} onChange={(e) => Target(e.target.value)}><option value="">My drive (root)</option>{ownFolders.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
                   <Button className="rounded-xl bg-violet-600 text-white" onClick={() => { void change(move, 'move', undefined, target || null); Move(null); }}>Move here</Button>
                 </div>
               )}
