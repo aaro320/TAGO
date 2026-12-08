@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, Cloud, Folder, FileText, Image, Film, Music, Archive,
+  AlertTriangle, Folder, FileText, Image, Film, Music, Archive,
   HardDrive, Star, Clock, Trash2, Users, Settings, Menu, Upload, Plus,
   Search, Grid2X2, List, LogOut, ChevronRight, MoreHorizontal, Pencil, X,
   Share2, Link2, Copy,
@@ -434,7 +434,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
       <aside className={`fixed md:static inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-slate-200/80 bg-white/95 backdrop-blur-xl transition-all duration-300 dark:border-white/10 dark:bg-[#10172a]/95 ${isCollapsed ? 'md:w-[80px] md:px-3 md:py-5' : 'w-[268px] p-5'} ${mobile ? 'flex w-[min(268px,88vw)] p-4 sm:p-5' : 'hidden md:flex'}`}>
         <div className="shrink-0">
           <div className={`mb-6 flex items-center ${isCollapsed ? 'justify-center' : 'gap-3 px-1'}`}>
-            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-500 text-white shadow-lg shadow-indigo-500/25"><Cloud size={24} /></div>
+            <img src="/tago-logo.png" alt="TAGO logo" className="h-11 w-11 shrink-0 rounded-2xl object-cover shadow-lg shadow-indigo-500/20" />
             {!isCollapsed && (
               <div className="min-w-0">
                 <p className="truncate text-[19px] font-extrabold tracking-tight">TAGO</p>
