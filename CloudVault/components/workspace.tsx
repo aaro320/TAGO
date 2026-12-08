@@ -754,7 +754,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
           }}
         >
           {(preview || share || move) && (
-            <section role="dialog" aria-modal="true" className={`box-border max-h-[92dvh] w-full min-w-0 ${share ? 'max-w-2xl' : 'max-w-4xl'} overflow-x-hidden overflow-y-auto rounded-3xl border border-white/10 bg-white p-4 shadow-2xl dark:bg-[#111a2e] sm:p-5 md:p-6`}>
+            <section role="dialog" aria-modal="true" className={`max-h-[92vh] w-full ${share ? 'max-w-2xl' : 'max-w-4xl'} overflow-auto rounded-3xl border border-white/10 bg-white p-5 shadow-2xl dark:bg-[#111a2e] md:p-6`}>
               <div className="mb-5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">
@@ -773,12 +773,12 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
               {share && (
                 <div className="grid gap-7">
                   <form className="grid gap-3" onSubmit={(e) => void addCollaborator(e)}>
-                    <label className="grid min-w-0 gap-2 text-sm font-medium">Registered recipient email<input type="email" required className={`${field} w-full min-w-0`} value={recipient} onChange={(e) => Recipient(e.target.value)} /></label>
-                    <select aria-label="Permission" className={`${field} w-full min-w-0`} value={permission} onChange={(e) => Permission(e.target.value)}>
+                    <label className="grid gap-2 text-sm font-medium">Registered recipient email<input type="email" required className={field} value={recipient} onChange={(e) => Recipient(e.target.value)} /></label>
+                    <select aria-label="Permission" className={field} value={permission} onChange={(e) => Permission(e.target.value)}>
                       <option value="viewer">Viewer — preview and download</option>
                       <option value="editor">{share.kind === 'file' ? 'Editor — also rename' : 'Editor — also rename items inside'}</option>
                     </select>
-                    <Button disabled={busy} className="w-full rounded-xl bg-violet-600 text-white sm:w-auto">{share.kind === 'file' ? 'Share file' : 'Share folder'}</Button>
+                    <Button disabled={busy} className="rounded-xl bg-violet-600 text-white">{share.kind === 'file' ? 'Share file' : 'Share folder'}</Button>
                   </form>
 
                   <section>
@@ -806,17 +806,17 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                   <section>
                     <h3 className="flex items-center gap-2 font-semibold"><Link2 size={16} /> Public link</h3>
                     <p className="mt-1 text-xs text-slate-400">Anyone with the link can view and download. Links are read-only.</p>
-                    <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:flex sm:flex-wrap">
-                      <select aria-label="Link expiry" className={`${miniSelect} w-full min-w-0 sm:w-auto`} value={linkExpiry} onChange={(e) => LinkExpiry(e.target.value)}>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <select aria-label="Link expiry" className={miniSelect} value={linkExpiry} onChange={(e) => LinkExpiry(e.target.value)}>
                         <option value="24h">Expires in 24 hours</option><option value="7d">Expires in 7 days</option><option value="30d">Expires in 30 days</option><option value="never">Never expires</option>
                       </select>
-                      <input aria-label="Optional passcode" type="text" autoComplete="off" placeholder="Passcode (optional)" className={`${miniSelect} w-full min-w-0 sm:flex-1`} value={linkPass} onChange={(e) => LinkPass(e.target.value)} />
-                      <Button disabled={busy} className="h-9 w-full rounded-lg bg-violet-600 px-3 text-xs text-white sm:w-auto" onClick={() => void createLink()}>Create link</Button>
+                      <input aria-label="Optional passcode" type="text" autoComplete="off" placeholder="Passcode (optional)" className={`${miniSelect} min-w-0 flex-1`} value={linkPass} onChange={(e) => LinkPass(e.target.value)} />
+                      <Button disabled={busy} className="h-9 rounded-lg bg-violet-600 px-3 text-xs text-white" onClick={() => void createLink()}>Create link</Button>
                     </div>
                     {links.filter((l) => l.file_id === share.file.id).map((l) => (
-                      <div key={l.id} className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10">
+                      <div key={l.id} className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10">
                         <div className="min-w-0">
-                          <p className="break-all font-mono text-[11px] text-slate-500">{linkUrl(l.token)}</p>
+                          <p className="truncate font-mono text-[11px] text-slate-500">{linkUrl(l.token)}</p>
                           <p className="mt-1 text-slate-400">{linkStatus(l)}{l.has_passcode ? ' · Passcode protected' : ''}</p>
                         </div>
                         <div className="flex items-center gap-3">
