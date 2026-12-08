@@ -41,9 +41,6 @@ const linkExpired = (l: ShareLink) => !!l.expires_at && new Date(l.expires_at).g
 const linkActive = (l: ShareLink) => !linkExpired(l);
 const linkStatus = (l: ShareLink) => linkExpired(l) ? 'Expired' : l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'Never expires';
 const linkUrl = (token: string) => `${typeof window === 'undefined' ? '' : window.location.origin}/s/${token}`;
-const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('');
-// Passcode is hashed in the browser, salted with the token. The /s/[token] route must use the same formula: sha256(`${token}:${passcode}`) as hex.
-const hashPasscode = async (token: string, pass: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${token}:${pass}`))), (b) => b.toString(16).padStart(2, '0')).join('');
 const field = 'h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm dark:border-white/10 dark:bg-white/5';
 const miniSelect = 'h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-white/10 dark:bg-[#151d31]';
 const tones = { violet: 'bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300', emerald: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300', amber: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' };
@@ -375,19 +372,19 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
     if (!share || share.kind !== 'file') return;
     const cur = share;
     await run(async () => {
-      const token = randomToken();
-      const hours = EXPIRY[linkExpiry];
-      const pass = linkPass.trim();
-      check(await s.from('public_shares').insert({
-        file_id: cur.file.id,
-        owner_id: uid,
-        token,
-        passcode_hash: pass ? await hashPasscode(token, pass) : null,
-        expires_at: hours === null ? null : new Date(Date.now() + hours * 3600000).toISOString(),
-      }));
+      const sessionResult = await s.auth.getSession();
+      const session = sessionResult.data.session;
+      if (!session) throw new Error('Sign in again');
+      const res = await fetch('/api/public-shares', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+        body: JSON.stringify({ fileId: cur.file.id, expiresInHours: EXPIRY[linkExpiry], passcode: linkPass.trim() || null }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
+      if (!res.ok || !json.token) throw new Error(json.error || 'Could not create link');
       LinkPass('');
-      try { await navigator.clipboard.writeText(linkUrl(token)); notify('Link created and copied'); }
-      catch { notify(`Link created: ${linkUrl(token)}`); }
+      try { await navigator.clipboard.writeText(linkUrl(json.token)); notify('Link created and copied'); }
+      catch { notify(`Link created: ${linkUrl(json.token)}`); }
     });
   }
 
