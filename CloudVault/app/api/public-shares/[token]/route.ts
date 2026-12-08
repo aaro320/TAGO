@@ -1,52 +1,188 @@
-import { randomBytes, scryptSync } from 'crypto';
+import { scryptSync, timingSafeEqual } from 'crypto';
 import { createClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 
-// Creates a public share link. The passcode is hashed here as `salt:scryptHex`,
-// which is the format app/api/public-shares/[token]/route.ts verifies.
-export async function POST(req: Request) {
+function getAdminClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceKey) {
-    return NextResponse.json({ error: 'SUPABASE_SERVICE_ROLE_KEY is missing on the server.' }, { status: 503 });
+    return null;
   }
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
-
-  const header = req.headers.get('authorization') ?? '';
-  const jwt = header.startsWith('Bearer ') ? header.slice(7) : '';
-  if (!jwt) return NextResponse.json({ error: 'Sign in again.' }, { status: 401 });
-  const { data: auth, error: authError } = await admin.auth.getUser(jwt);
-  if (authError || !auth.user) return NextResponse.json({ error: 'Sign in again.' }, { status: 401 });
-
-  let body: { fileId?: unknown; expiresInHours?: unknown; passcode?: unknown };
-  try { body = await req.json(); } catch { return NextResponse.json({ error: 'Invalid request.' }, { status: 400 }); }
-
-  const fileId = typeof body.fileId === 'string' ? body.fileId : '';
-  const hours = body.expiresInHours;
-  const pass = typeof body.passcode === 'string' ? body.passcode.trim() : '';
-  if (!fileId) return NextResponse.json({ error: 'Missing file.' }, { status: 400 });
-  if (hours !== null && (typeof hours !== 'number' || !Number.isInteger(hours) || hours < 1 || hours > 8760)) {
-    return NextResponse.json({ error: 'Invalid expiry.' }, { status: 400 });
-  }
-  if (pass.length > 200) return NextResponse.json({ error: 'Passcode is too long.' }, { status: 400 });
-
-  const { data: file, error: fileError } = await admin
-    .from('files').select('id')
-    .eq('id', fileId).eq('owner_id', auth.user.id).eq('ready', true).is('trashed_at', null)
-    .maybeSingle();
-  if (fileError) return NextResponse.json({ error: fileError.message }, { status: 500 });
-  if (!file) return NextResponse.json({ error: 'File not found.' }, { status: 404 });
-
-  const token = randomBytes(24).toString('hex');
-  const salt = randomBytes(16).toString('hex');
-  const { error: insertError } = await admin.from('public_shares').insert({
-    file_id: fileId,
-    owner_id: auth.user.id,
-    token,
-    passcode_hash: pass ? `${salt}:${scryptSync(pass, salt, 32).toString('hex')}` : null,
-    expires_at: hours === null ? null : new Date(Date.now() + (hours as number) * 3600000).toISOString(),
+  return createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
   });
-  if (insertError) return NextResponse.json({ error: insertError.message }, { status: 500 });
+}
 
-  return NextResponse.json({ token });
+function verifyPasscode(passcode: string, stored: string) {
+  const [salt, expectedHex] = stored.split(':');
+  if (!salt || !expectedHex) return false;
+  const actual = scryptSync(passcode, salt, 32);
+  const expected = Buffer.from(expectedHex, 'hex');
+  if (actual.length !== expected.length) return false;
+  return timingSafeEqual(actual, expected);
+}
+
+type ShareRow = {
+  id: string;
+  token: string;
+  passcode_hash: string | null;
+  expires_at: string | null;
+  files: {
+    id: string;
+    name: string;
+    storage_path: string;
+    size_bytes: number;
+    mime_type: string;
+    ready: boolean;
+    trashed_at: string | null;
+  } | null;
+};
+
+async function loadShare(token: string) {
+  const admin = getAdminClient();
+  if (!admin) {
+    return {
+      error: NextResponse.json(
+        {
+          error:
+            'Public share links require SUPABASE_SERVICE_ROLE_KEY in server environment variables.',
+        },
+        { status: 503 }
+      ),
+    };
+  }
+
+  const { data, error } = await admin
+    .from('public_shares')
+    .select(
+      'id, token, passcode_hash, expires_at, files(id, name, storage_path, size_bytes, mime_type, ready, trashed_at)'
+    )
+    .eq('token', token)
+    .maybeSingle();
+
+  if (error) {
+    return { error: NextResponse.json({ error: error.message }, { status: 500 }) };
+  }
+
+  const row = data as unknown as ShareRow | null;
+  if (!row || !row.files || !row.files.ready || row.files.trashed_at) {
+    return {
+      error: NextResponse.json(
+        { error: 'This share link is invalid or no longer available.' },
+        { status: 404 }
+      ),
+    };
+  }
+
+  if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) {
+    return {
+      error: NextResponse.json(
+        { error: 'This share link has expired.' },
+        { status: 410 }
+      ),
+    };
+  }
+
+  return { admin, row, file: row.files };
+}
+
+async function mintUrls(
+  admin: NonNullable<ReturnType<typeof getAdminClient>>,
+  storagePath: string,
+  fileName: string
+) {
+  const [previewRes, downloadRes] = await Promise.all([
+    admin.storage.from('vault').createSignedUrl(storagePath, 120),
+    admin.storage
+      .from('vault')
+      .createSignedUrl(storagePath, 120, { download: fileName }),
+  ]);
+
+  if (previewRes.error || downloadRes.error) {
+    throw new Error(
+      previewRes.error?.message || downloadRes.error?.message || 'Failed to sign URL'
+    );
+  }
+
+  return {
+    previewUrl: previewRes.data.signedUrl,
+    downloadUrl: downloadRes.data.signedUrl,
+  };
+}
+
+export async function GET(
+  _req: Request,
+  { params }: { params: Promise<{ token: string }> }
+) {
+  try {
+    const { token } = await params;
+    const loaded = await loadShare(token);
+    if ('error' in loaded) return loaded.error;
+
+    const { admin, row, file } = loaded;
+
+    if (row.passcode_hash) {
+      return NextResponse.json({
+        protected: true,
+        fileName: file.name,
+        sizeBytes: file.size_bytes,
+        mimeType: file.mime_type,
+        expiresAt: row.expires_at,
+      });
+    }
+
+    const urls = await mintUrls(admin, file.storage_path, file.name);
+    return NextResponse.json({
+      protected: false,
+      fileName: file.name,
+      sizeBytes: file.size_bytes,
+      mimeType: file.mime_type,
+      expiresAt: row.expires_at,
+      ...urls,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Unable to load shared file' },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(
+  req: Request,
+  { params }: { params: Promise<{ token: string }> }
+) {
+  try {
+    const { token } = await params;
+    const loaded = await loadShare(token);
+    if ('error' in loaded) return loaded.error;
+
+    const { admin, row, file } = loaded;
+    const body = (await req.json()) as { passcode?: string };
+
+    if (row.passcode_hash) {
+      const provided = body.passcode?.trim() || '';
+      if (!provided || !verifyPasscode(provided, row.passcode_hash)) {
+        return NextResponse.json(
+          { error: 'Incorrect passcode.' },
+          { status: 403 }
+        );
+      }
+    }
+
+    const urls = await mintUrls(admin, file.storage_path, file.name);
+    return NextResponse.json({
+      protected: false,
+      fileName: file.name,
+      sizeBytes: file.size_bytes,
+      mimeType: file.mime_type,
+      expiresAt: row.expires_at,
+      ...urls,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Unable to unlock file' },
+      { status: 500 }
+    );
+  }
 }
