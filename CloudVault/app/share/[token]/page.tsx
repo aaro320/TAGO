@@ -1,116 +1,232 @@
-import { createHash, createHmac, timingSafeEqual } from 'crypto';
-import { cookies } from 'next/headers';
-import { redirect } from 'next/navigation';
-import { admin } from '@/lib/supabase-admin';
+'use client';
 
-export const dynamic = 'force-dynamic';
-export const metadata = { title: 'Shared file · TAGO', robots: { index: false, follow: false } };
+import { useEffect, useState } from 'react';
+import { useParams } from 'next/navigation';
+import {
+  AlertCircle,
+  Clock,
+  Cloud,
+  Download,
+  FileText,
+  Loader2,
+  Lock,
+} from 'lucide-react';
 
-type Props = {
-  params: Promise<{ token: string }> | { token: string };
-  searchParams?: Promise<{ e?: string }> | { e?: string };
+type ShareData = {
+  protected: boolean;
+  fileName: string;
+  sizeBytes: number;
+  mimeType: string;
+  expiresAt: string | null;
+  previewUrl?: string;
+  downloadUrl?: string;
 };
 
-// Must match the browser: sha256(`${token}:${passcode}`) as hex (see hashPasscode in workspace.tsx).
-const sha = (token: string, pass: string) => createHash('sha256').update(`${token}:${pass}`).digest('hex');
-const sign = (token: string, hash: string) => createHmac('sha256', process.env.SUPABASE_SERVICE_ROLE_KEY!).update(`${token}:${hash}`).digest('hex');
-const same = (a: string, b: string) => { const x = Buffer.from(a); const y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
-const cookieName = (token: string) => `tago_s_${token.slice(0, 16)}`;
-const bytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const formatBytes = (n: number) =>
+  n < 1024
+    ? `${n} B`
+    : n < 1048576
+      ? `${(n / 1024).toFixed(1)} KB`
+      : `${(n / 1048576).toFixed(1)} MB`;
 
-async function load(token: string) {
-  if (!/^[0-9a-f]{48}$/.test(token)) return null;
-  const { data: link } = await admin.from('public_shares').select('file_id, passcode_hash, expires_at').eq('token', token).maybeSingle();
-  if (!link) return null;
-  if (link.expires_at && new Date(link.expires_at).getTime() <= Date.now()) return null;
-  const { data: file } = await admin.from('files').select('name, size_bytes, mime_type, storage_path, ready, trashed_at').eq('id', link.file_id).maybeSingle();
-  if (!file || !file.ready || file.trashed_at) return null;
-  return { link, file };
-}
+export default function PublicSharePage() {
+  const { token } = useParams<{ token: string }>();
+  const [data, setData] = useState<ShareData | null>(null);
+  const [textPreview, setTextPreview] = useState<string | null>(null);
+  const [passcode, setPasscode] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [unlocking, setUnlocking] = useState(false);
 
-function Shell({ children }: { children: React.ReactNode }) {
-  return (
-    <main className="grid min-h-dvh place-items-center bg-[#f5f6fb] p-4 text-slate-900 dark:bg-[#0b1020] dark:text-slate-100">
-      <section className="w-full max-w-3xl rounded-3xl border border-slate-200 bg-white p-6 shadow-xl dark:border-white/10 dark:bg-[#111a2e] md:p-8">
-        <p className="mb-4 text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">TAGO shared file</p>
-        {children}
-      </section>
-    </main>
-  );
-}
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/public-shares/${encodeURIComponent(token)}`);
+        const json = (await res.json()) as ShareData & { error?: string };
+        if (!res.ok) throw new Error(json.error || 'Unable to load shared file');
+        if (active) setData(json);
+      } catch (err) {
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Unable to load shared file');
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
-export default async function SharedPage(props: Props) {
-  const { token } = await props.params;
-  const sp = (await props.searchParams) ?? {};
-  const found = await load(token);
+  useEffect(() => {
+    if (!data?.previewUrl) return;
+    const isText =
+      data.mimeType.startsWith('text/') ||
+      data.mimeType === 'application/json' ||
+      /\.(md|txt|json|csv|xml|log)$/i.test(data.fileName);
+    if (!isText) return;
 
-  if (!found) {
-    return (
-      <Shell>
-        <h1 className="text-xl font-bold">This link is unavailable</h1>
-        <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">It may have expired, been revoked, or the file was removed. Ask the owner for a new link.</p>
-      </Shell>
-    );
-  }
+    let active = true;
+    void (async () => {
+      try {
+        const res = await fetch(data.previewUrl!);
+        const txt = await res.text();
+        if (active) setTextPreview(txt.slice(0, 100_000));
+      } catch {
+        if (active) setTextPreview(null);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [data]);
 
-  const { link, file } = found;
-  const hash = link.passcode_hash as string | null;
-
-  async function unlock(form: FormData) {
-    'use server';
-    const again = await load(token);
-    const stored = again?.link.passcode_hash as string | null | undefined;
-    if (!stored) redirect(`/s/${token}`);
-    if (!same(sha(token, String(form.get('passcode') ?? '')), stored)) {
-      await new Promise((r) => setTimeout(r, 1000));
-      redirect(`/s/${token}?e=1`);
+  async function handleUnlock(e: React.FormEvent) {
+    e.preventDefault();
+    setUnlocking(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/public-shares/${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode }),
+      });
+      const json = (await res.json()) as ShareData & { error?: string };
+      if (!res.ok) throw new Error(json.error || 'Incorrect passcode');
+      setData(json);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to unlock');
+    } finally {
+      setUnlocking(false);
     }
-    (await cookies()).set(cookieName(token), sign(token, stored), {
-      httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: `/s/${token}`, maxAge: 3600,
-    });
-    redirect(`/s/${token}`);
   }
-
-  if (hash) {
-    const c = (await cookies()).get(cookieName(token))?.value;
-    if (!c || !same(c, sign(token, hash))) {
-      return (
-        <Shell>
-          <h1 className="text-xl font-bold">Passcode required</h1>
-          <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Enter the passcode the owner shared with you.</p>
-          <form action={unlock} className="mt-5 grid gap-3">
-            <input name="passcode" type="password" required autoFocus autoComplete="off" placeholder="Passcode" className="h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm outline-none focus:border-violet-500 dark:border-white/10 dark:bg-white/5" />
-            {sp.e && <p className="text-sm text-rose-500">Incorrect passcode. Try again.</p>}
-            <button className="h-11 rounded-xl bg-violet-600 text-sm font-semibold text-white hover:bg-violet-700">Unlock</button>
-          </form>
-        </Shell>
-      );
-    }
-  }
-
-  const store = admin.storage.from('vault');
-  const [view, dl] = await Promise.all([
-    store.createSignedUrl(file.storage_path, 300),
-    store.createSignedUrl(file.storage_path, 300, { download: file.name }),
-  ]);
-  if (view.error || dl.error || !view.data || !dl.data) {
-    return <Shell><h1 className="text-xl font-bold">This file could not be loaded</h1></Shell>;
-  }
-  const url = view.data.signedUrl;
-  const mime: string = file.mime_type || '';
 
   return (
-    <Shell>
-      <h1 className="break-words text-xl font-bold">{file.name}</h1>
-      <p className="mt-1 text-xs text-slate-400">{bytes(Number(file.size_bytes))}{link.expires_at ? ` · Link expires ${new Date(link.expires_at).toUTCString()}` : ''}</p>
-      <div className="mt-5">
-        {mime.startsWith('image/') ? <img src={url} alt={file.name} className="mx-auto max-h-[65vh] rounded-xl object-contain" />
-          : mime.startsWith('video/') ? <video controls src={url} className="max-h-[65vh] w-full rounded-xl bg-black" />
-          : mime.startsWith('audio/') ? <audio controls src={url} className="w-full" />
-          : mime === 'application/pdf' ? <iframe title={file.name} src={url} className="h-[65vh] w-full rounded-xl border border-slate-200 dark:border-white/10" />
-          : <p className="rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500 dark:bg-white/5">No preview for this file type. Use Download to open it.</p>}
+    <main className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/40 to-slate-100 p-4 sm:p-8">
+      <div className="mx-auto max-w-4xl">
+        <header className="mb-6 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/20">
+              <Cloud className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-lg font-bold text-slate-900">TAGO</p>
+              <p className="text-xs text-slate-500">Shared file link</p>
+            </div>
+          </div>
+          {data?.expiresAt && (
+            <div className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 shadow-sm">
+              <Clock className="h-3.5 w-3.5 text-indigo-500" />
+              Expires {new Date(data.expiresAt).toLocaleString()}
+            </div>
+          )}
+        </header>
+
+        <section className="rounded-3xl border border-slate-200/80 bg-white p-6 shadow-xl shadow-indigo-950/5 sm:p-8">
+          {loading ? (
+            <div className="flex items-center justify-center gap-2 py-16 text-sm text-slate-500">
+              <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+              Loading shared file…
+            </div>
+          ) : error && !data ? (
+            <div className="flex flex-col items-center py-12 text-center">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+                <AlertCircle className="h-6 w-6" />
+              </div>
+              <h1 className="text-lg font-bold text-slate-900">Link unavailable</h1>
+              <p className="mt-1 max-w-md text-sm text-slate-500">{error}</p>
+            </div>
+          ) : data?.protected ? (
+            <form onSubmit={handleUnlock} className="mx-auto max-w-sm py-8">
+              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+                <Lock className="h-6 w-6" />
+              </div>
+              <h1 className="text-xl font-bold text-slate-900">{data.fileName}</h1>
+              <p className="mt-1 text-sm text-slate-500">
+                {formatBytes(data.sizeBytes)} · Enter the passcode to view or download.
+              </p>
+              {error && (
+                <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {error}
+                </p>
+              )}
+              <input
+                type="password"
+                required
+                autoFocus
+                placeholder="Enter passcode"
+                value={passcode}
+                onChange={(e) => setPasscode(e.target.value)}
+                className="mt-4 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-sm outline-none focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/10"
+              />
+              <button
+                type="submit"
+                disabled={unlocking}
+                className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-60"
+              >
+                {unlocking && <Loader2 className="h-4 w-4 animate-spin" />}
+                Unlock file
+              </button>
+            </form>
+          ) : data ? (
+            <>
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-5">
+                <div className="min-w-0">
+                  <h1 className="truncate text-xl font-bold text-slate-900">
+                    {data.fileName}
+                  </h1>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {formatBytes(data.sizeBytes)} · Read-only shared link
+                  </p>
+                </div>
+                {data.downloadUrl && (
+                  <a
+                    href={data.downloadUrl}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500"
+                  >
+                    <Download className="h-4 w-4" />
+                    Download
+                  </a>
+                )}
+              </div>
+
+              {data.previewUrl && data.mimeType.startsWith('image/') ? (
+                <img
+                  src={data.previewUrl}
+                  alt={data.fileName}
+                  className="mx-auto max-h-[65vh] rounded-2xl object-contain"
+                />
+              ) : data.previewUrl && data.mimeType.startsWith('video/') ? (
+                <video
+                  controls
+                  src={data.previewUrl}
+                  className="max-h-[65vh] w-full rounded-2xl bg-black"
+                />
+              ) : data.previewUrl && data.mimeType.startsWith('audio/') ? (
+                <audio controls src={data.previewUrl} className="w-full" />
+              ) : data.previewUrl && data.mimeType === 'application/pdf' ? (
+                <iframe
+                  title={data.fileName}
+                  src={data.previewUrl}
+                  className="h-[65vh] w-full rounded-2xl border border-slate-200 bg-slate-100"
+                />
+              ) : textPreview !== null ? (
+                <pre className="max-h-[65vh] overflow-auto rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-800">
+                  {textPreview}
+                </pre>
+              ) : (
+                <div className="flex flex-col items-center rounded-2xl bg-slate-50 py-14 text-center">
+                  <FileText className="mb-3 h-10 w-10 text-slate-400" />
+                  <p className="text-sm text-slate-600">
+                    Preview is not available for this file type. Use the Download button above.
+                  </p>
+                </div>
+              )}
+            </>
+          ) : null}
+        </section>
       </div>
-      <a href={dl.data.signedUrl} className="mt-5 inline-flex h-11 items-center rounded-xl bg-violet-600 px-5 text-sm font-semibold text-white hover:bg-violet-700">Download</a>
-    </Shell>
+    </main>
   );
 }
