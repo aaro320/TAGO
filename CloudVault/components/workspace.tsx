@@ -40,7 +40,7 @@ const EXPIRY: Record<string, number | null> = { '24h': 24, '7d': 168, '30d': 720
 const linkExpired = (l: ShareLink) => !!l.expires_at && new Date(l.expires_at).getTime() <= Date.now();
 const linkActive = (l: ShareLink) => !linkExpired(l);
 const linkStatus = (l: ShareLink) => linkExpired(l) ? 'Expired' : l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'Never expires';
-const linkUrl = (token: string) => `${typeof window === 'undefined' ? '' : window.location.origin}/s/${token}`;
+const linkUrl = (token: string) => `${typeof window === 'undefined' ? '' : window.location.origin}/share/${token}`;
 const field = 'h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm dark:border-white/10 dark:bg-white/5';
 const miniSelect = 'h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-white/10 dark:bg-[#151d31]';
 const tones = { violet: 'bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300', emerald: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300', amber: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' };
