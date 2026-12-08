@@ -381,7 +381,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
         body: JSON.stringify({ fileId: cur.file.id, expiresInHours: EXPIRY[linkExpiry], passcode: linkPass.trim() || null }),
       });
       const json = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
-      if (!res.ok || !json.token) throw new Error(json.error || 'Could not create link');
+      if (!res.ok || !json.token) throw new Error(json.error || `Could not create link (HTTP ${res.status})`);
       LinkPass('');
       try { await navigator.clipboard.writeText(linkUrl(json.token)); notify('Link created and copied'); }
       catch { notify(`Link created: ${linkUrl(json.token)}`); }
