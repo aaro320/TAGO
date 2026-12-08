@@ -427,11 +427,11 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
   const hasModal = Boolean(preview || share || move || inputDialog || confirmDialog);
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-[#f5f6fb] text-slate-900 dark:bg-[#0b1020] dark:text-slate-100">
+    <div className="tago-app flex h-dvh overflow-hidden bg-[#f5f6fb] text-slate-900 dark:bg-[#0b1020] dark:text-slate-100">
       {mobile && <div className="fixed inset-0 z-30 bg-slate-950/50 backdrop-blur-sm md:hidden" onClick={() => Mobile(false)} aria-hidden="true" />}
 
       {/* Sidebar */}
-      <aside className={`fixed md:static inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-slate-200/80 bg-white/95 backdrop-blur-xl transition-all duration-300 dark:border-white/10 dark:bg-[#10172a]/95 ${isCollapsed ? 'md:w-[80px] md:px-3 md:py-5' : 'w-[268px] p-5'} ${mobile ? 'flex w-[268px] p-5' : 'hidden md:flex'}`}>
+      <aside className={`fixed md:static inset-y-0 left-0 z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-slate-200/80 bg-white/95 backdrop-blur-xl transition-all duration-300 dark:border-white/10 dark:bg-[#10172a]/95 ${isCollapsed ? 'md:w-[80px] md:px-3 md:py-5' : 'w-[268px] p-5'} ${mobile ? 'flex w-[min(268px,88vw)] p-4 sm:p-5' : 'hidden md:flex'}`}>
         <div className="shrink-0">
           <div className={`mb-6 flex items-center ${isCollapsed ? 'justify-center' : 'gap-3 px-1'}`}>
             <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-500 text-white shadow-lg shadow-indigo-500/25"><Cloud size={24} /></div>
@@ -511,7 +511,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-slate-200/70 bg-white/80 px-4 backdrop-blur-xl dark:border-white/10 dark:bg-[#0b1020]/80 md:px-8">
+        <header className="flex min-h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200/70 bg-white/80 px-3 py-2 backdrop-blur-xl dark:border-white/10 dark:bg-[#0b1020]/80 sm:gap-4 sm:px-4 md:px-8">
           <div className="flex min-w-0 flex-1 items-center gap-3 max-w-2xl">
             <button className="shrink-0 rounded-xl p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-white/5" aria-label="Toggle navigation" onClick={() => { if (innerWidth < 768) Mobile(!mobile); else Collapse(!collapsed); }}><Menu size={20} /></button>
             <div className="relative flex-1">
@@ -523,25 +523,25 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
         </header>
 
         <main className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-[1480px] p-4 md:p-8 lg:p-10">
+          <div className="mx-auto w-full max-w-[1480px] p-3 sm:p-4 md:p-8 lg:p-10">
             <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) void upload(e.target.files); e.target.value = ''; }} />
-            <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+            <div className="mb-6 flex flex-wrap items-start justify-between gap-4 sm:mb-8 sm:items-end">
               <div>
                 <p className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[.2em] text-violet-600 dark:text-violet-300"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> Your cloud workspace</p>
-                <h1 className="text-3xl font-extrabold tracking-tight md:text-4xl">{section}<span className="text-violet-500">.</span></h1>
+                <h1 className="break-words text-2xl font-extrabold tracking-tight sm:text-3xl md:text-4xl">{section}<span className="text-violet-500">.</span></h1>
                 <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Keep everything you need, right where you need it.</p>
               </div>
               {section === 'My drive' && (
-                <div className="flex gap-2">
+                <div className="flex w-full flex-wrap gap-2 sm:w-auto">
                   <Button
                     variant="outline"
                     disabled={busy}
-                    className="h-11 rounded-xl border-slate-200 bg-white px-4 dark:border-white/10 dark:bg-white/5"
+                    className="h-11 min-w-0 flex-1 rounded-xl border-slate-200 bg-white px-3 dark:border-white/10 dark:bg-white/5 sm:flex-none sm:px-4"
                     onClick={() => { setInputValue(''); setInputDialog({ kind: 'new-folder' }); }}
                   >
                     <span className="flex items-center gap-2"><Folder size={17} /> New folder</span>
                   </Button>
-                  <Button disabled={busy} className="h-11 rounded-xl bg-violet-600 px-4 text-white hover:bg-violet-700" onClick={() => picker.current?.click()}>
+                  <Button disabled={busy} className="h-11 min-w-0 flex-1 rounded-xl bg-violet-600 px-3 text-white hover:bg-violet-700 sm:flex-none sm:px-4" onClick={() => picker.current?.click()}>
                     <span className="flex items-center gap-2"><Upload size={17} /> Upload</span>
                   </Button>
                 </div>
