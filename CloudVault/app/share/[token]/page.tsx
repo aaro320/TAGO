@@ -5,7 +5,6 @@ import { useParams } from 'next/navigation';
 import {
   AlertCircle,
   Clock,
-  Cloud,
   Download,
   FileText,
   Loader2,
@@ -107,9 +106,7 @@ export default function PublicSharePage() {
       <div className="mx-auto max-w-4xl">
         <header className="mb-6 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/20">
-              <Cloud className="h-5 w-5" />
-            </div>
+            <img src="/tago-logo.png" alt="TAGO logo" className="h-10 w-10 rounded-xl object-cover shadow-md shadow-indigo-500/20" />
             <div>
               <p className="text-lg font-bold text-slate-900">TAGO</p>
               <p className="text-xs text-slate-500">Shared file link</p>
