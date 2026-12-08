@@ -106,3 +106,133 @@ html.dark {
 .file:hover {
   border-color: var(--accent);
 }
+
+/* TAGO responsive workspace: touch-friendly layouts from phones to wide desktops. */
+.tago-app {
+  min-width: 0;
+  width: 100%;
+  overscroll-behavior: none;
+}
+
+.tago-app main,
+.tago-app header,
+.tago-app aside,
+.tago-app main > div {
+  min-width: 0;
+}
+
+.tago-app button,
+.tago-app a,
+.tago-app select,
+.tago-app input {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tago-app input,
+.tago-app select {
+  max-width: 100%;
+}
+
+@media (max-width: 767px) {
+  .tago-app {
+    height: 100dvh;
+    height: 100svh;
+  }
+
+  .tago-app header {
+    min-height: 60px;
+    padding-top: max(0.5rem, env(safe-area-inset-top));
+  }
+
+  .tago-app header input {
+    font-size: 16px;
+  }
+
+  .tago-app main {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+  }
+
+  .tago-app main > div {
+    padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+  }
+
+  .tago-app aside {
+    width: min(18rem, 88vw);
+    padding-left: 1rem;
+    padding-right: 1rem;
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+    box-shadow: 18px 0 50px rgb(15 23 42 / 18%);
+  }
+
+  .tago-app main button,
+  .tago-app aside button {
+    touch-action: manipulation;
+  }
+
+  .tago-app main article,
+  .tago-app main [class*="rounded-2xl"][class*="border"] {
+    min-width: 0;
+  }
+
+  .tago-app [role="dialog"] {
+    max-height: calc(100dvh - 1.5rem);
+    max-height: calc(100svh - 1.5rem);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .tago-app [role="dialog"] input,
+  .tago-app [role="dialog"] select {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .tago-app [role="dialog"] .flex.justify-end {
+    flex-wrap: wrap;
+  }
+
+  .tago-app [role="dialog"] .flex.justify-end > button {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 420px) {
+  .tago-app main h1 {
+    font-size: 1.65rem;
+    line-height: 1.2;
+  }
+
+  .tago-app main .grid.grid-cols-2 {
+    gap: 0.625rem;
+  }
+
+  .tago-app main article {
+    padding: 0.875rem;
+  }
+
+  .tago-app main .text-xs {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1023px) {
+  .tago-app aside {
+    max-width: 17rem;
+  }
+
+  .tago-app main > div {
+    padding: 1.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tago-app *,
+  .tago-app *::before,
+  .tago-app *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
