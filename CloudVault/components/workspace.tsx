@@ -14,7 +14,7 @@ type D = { id: string; owner_id: string; parent_id: string | null; name: string 
 type Fav = { id: string; file_id: string | null; folder_id: string | null };
 type Share = { file_id: string; recipient_id: string; permission: string };
 type FolderShare = { folder_id: string; recipient_id: string; permission: string };
-type ShareLink = { id: string; token: string; file_id: string | null; folder_id: string | null; expires_at: string | null; revoked_at: string | null; has_passcode: boolean; created_at: string };
+type ShareLink = { id: string; token: string; file_id: string; expires_at: string | null; created_at: string; has_passcode: boolean };
 type Collab = { recipient_id: string; email: string | null; display_name: string | null; permission: string };
 type ShareTarget = { kind: 'file'; file: F } | { kind: 'folder'; folder: D } | null;
 type Role = 'owner' | 'editor' | 'viewer' | null;
@@ -38,9 +38,12 @@ const nav = [['My drive', HardDrive], ['Recent', Clock], ['Favorites', Star], ['
 const fileIcon = (f: F) => f.mime_type.startsWith('image/') ? Image : f.mime_type.startsWith('video/') ? Film : f.mime_type.startsWith('audio/') ? Music : f.name.endsWith('.zip') ? Archive : FileText;
 const EXPIRY: Record<string, number | null> = { '24h': 24, '7d': 168, '30d': 720, never: null };
 const linkExpired = (l: ShareLink) => !!l.expires_at && new Date(l.expires_at).getTime() <= Date.now();
-const linkActive = (l: ShareLink) => !l.revoked_at && !linkExpired(l);
+const linkActive = (l: ShareLink) => !linkExpired(l);
 const linkStatus = (l: ShareLink) => linkExpired(l) ? 'Expired' : l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'Never expires';
 const linkUrl = (token: string) => `${typeof window === 'undefined' ? '' : window.location.origin}/s/${token}`;
+const randomToken = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('');
+// Passcode is hashed in the browser, salted with the token. The /s/[token] route must use the same formula: sha256(`${token}:${passcode}`) as hex.
+const hashPasscode = async (token: string, pass: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${token}:${pass}`))), (b) => b.toString(16).padStart(2, '0')).join('');
 const field = 'h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm dark:border-white/10 dark:bg-white/5';
 const miniSelect = 'h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs dark:border-white/10 dark:bg-[#151d31]';
 const tones = { violet: 'bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300', emerald: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300', amber: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' };
@@ -94,10 +97,10 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
       s.from('favorites').select('*'),
       s.from('file_shares').select('*'),
       s.from('folder_shares').select('*'),
-      s.from('share_links').select('id,token,file_id,folder_id,expires_at,revoked_at,has_passcode,created_at').order('created_at', { ascending: false }),
+      s.from('public_shares').select('id,token,file_id,expires_at,created_at,passcode_hash').order('created_at', { ascending: false }),
       s.from('activity_logs').select('*').order('created_at', { ascending: false }).limit(12),
     ]);
-    Fset(check(r[0]) || []); Dset(check(r[1]) || []); Favset(check(r[2]) || []); Shset(check(r[3]) || []); FShset(check(r[4]) || []); Linkset(check(r[5]) || []); Aset(check(r[6]) || []);
+    Fset(check(r[0]) || []); Dset(check(r[1]) || []); Favset(check(r[2]) || []); Shset(check(r[3]) || []); FShset(check(r[4]) || []); Linkset((check(r[5]) || []).map(({ passcode_hash, ...l }: { passcode_hash: string | null } & Omit<ShareLink, 'has_passcode'>) => ({ ...l, has_passcode: !!passcode_hash }))); Aset(check(r[6]) || []);
   }
   function notify(t: string) { Msg(t); }
   async function run(fn: () => Promise<void>) {
@@ -190,7 +193,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
   const canEdit = (r: Role) => r === 'owner' || r === 'editor';
   const editable = (f: F) => canEdit(fileRole(f));
   const fileIsShared = (f: F) => shares.some((x) => x.file_id === f.id) || links.some((l) => l.file_id === f.id && linkActive(l));
-  const folderIsShared = (d: D) => folderShares.some((x) => x.folder_id === d.id) || links.some((l) => l.folder_id === d.id && linkActive(l));
+  const folderIsShared = (d: D) => folderShares.some((x) => x.folder_id === d.id);
   const q = search.toLowerCase();
   const sharedRootFile = (f: F) => !f.folder_id || !folders.some((d) => d.id === f.folder_id);
   const sharedRootDir = (d: D) => !d.parent_id || !folders.some((p) => p.id === d.parent_id);
@@ -289,14 +292,14 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
     } else if (current.kind === 'rename-folder') {
       if (trimmed === current.folder.name) return;
       await run(async () => {
-        if (current.folder.owner_id === uid) check(await s.from('folders').update({ name: trimmed }).eq('id', current.folder.id));
-        else check(await s.rpc('rename_item', { p_kind: 'folder', p_id: current.folder.id, p_name: trimmed }));
+        const rows = check(await s.from('folders').update({ name: trimmed }).eq('id', current.folder.id).select('id'));
+        if (!rows?.length) throw new Error('You do not have permission to rename this folder');
         notify('Folder renamed');
       });
     } else if (current.kind === 'rename-file') {
       if (trimmed === current.file.name) return;
       if (current.file.owner_id === uid) await change(current.file, 'rename', trimmed);
-      else await run(async () => { check(await s.rpc('rename_item', { p_kind: 'file', p_id: current.file.id, p_name: trimmed })); notify('File renamed'); });
+      else await run(async () => { check(await s.rpc('rename_shared_file', { p_file_id: current.file.id, p_name: trimmed })); notify('File renamed'); });
     }
   }
 
@@ -335,7 +338,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
     await run(async () => {
       check(await (cur.kind === 'file'
         ? s.rpc('share_file', { p_id: cur.file.id, p_email: recipient.trim(), p_permission: permission })
-        : s.rpc('share_folder', { p_id: cur.folder.id, p_email: recipient.trim(), p_permission: permission })));
+        : s.rpc('share_folder', { p_folder_id: cur.folder.id, p_email: recipient.trim(), p_permission: permission })));
       Recipient('');
       notify('Sharing permission saved');
     });
@@ -345,10 +348,9 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
     if (!share || perm === c.permission) return;
     const cur = share;
     await run(async () => {
-      const rows = check(cur.kind === 'file'
-        ? await s.from('file_shares').update({ permission: perm }).eq('file_id', cur.file.id).eq('recipient_id', c.recipient_id).select()
-        : await s.from('folder_shares').update({ permission: perm }).eq('folder_id', cur.folder.id).eq('recipient_id', c.recipient_id).select());
-      if (!rows?.length) throw new Error('Could not change permission');
+      check(await (cur.kind === 'file'
+        ? s.rpc('update_file_share_permission', { p_file_id: cur.file.id, p_recipient_id: c.recipient_id, p_permission: perm })
+        : s.rpc('update_folder_share_permission', { p_folder_id: cur.folder.id, p_recipient_id: c.recipient_id, p_permission: perm })));
       notify(`Changed to ${perm}`);
     });
   }
@@ -370,15 +372,19 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
   }
 
   async function createLink() {
-    if (!share) return;
+    if (!share || share.kind !== 'file') return;
     const cur = share;
     await run(async () => {
-      const token = check(await s.rpc('create_share_link', {
-        p_file_id: cur.kind === 'file' ? cur.file.id : null,
-        p_folder_id: cur.kind === 'folder' ? cur.folder.id : null,
-        p_expires_in_hours: EXPIRY[linkExpiry],
-        p_passcode: linkPass.trim() || null,
-      })) as string;
+      const token = randomToken();
+      const hours = EXPIRY[linkExpiry];
+      const pass = linkPass.trim();
+      check(await s.from('public_shares').insert({
+        file_id: cur.file.id,
+        owner_id: uid,
+        token,
+        passcode_hash: pass ? await hashPasscode(token, pass) : null,
+        expires_at: hours === null ? null : new Date(Date.now() + hours * 3600000).toISOString(),
+      }));
       LinkPass('');
       try { await navigator.clipboard.writeText(linkUrl(token)); notify('Link created and copied'); }
       catch { notify(`Link created: ${linkUrl(token)}`); }
@@ -387,7 +393,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
 
   async function revokeLink(l: ShareLink) {
     await run(async () => {
-      const rows = check(await s.from('share_links').update({ revoked_at: new Date().toISOString() }).eq('id', l.id).select('id'));
+      const rows = check(await s.from('public_shares').delete().eq('id', l.id).select('id'));
       if (!rows?.length) throw new Error('Could not revoke link');
       notify('Link revoked');
     });
@@ -797,6 +803,9 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                     )) : <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-400 dark:bg-white/[.03]">Not shared with anyone yet.</p>}
                   </section>
 
+                  {share.kind === 'folder' ? (
+                    <p className="rounded-xl bg-slate-50 p-4 text-xs text-slate-400 dark:bg-white/[.03]">Public links are available for individual files. Share a folder with people above to give access to everything inside it.</p>
+                  ) : (
                   <section>
                     <h3 className="flex items-center gap-2 font-semibold"><Link2 size={16} /> Public link</h3>
                     <p className="mt-1 text-xs text-slate-400">Anyone with the link can view and download. Links are read-only.</p>
@@ -807,7 +816,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                       <input aria-label="Optional passcode" type="text" autoComplete="off" placeholder="Passcode (optional)" className={`${miniSelect} min-w-0 flex-1`} value={linkPass} onChange={(e) => LinkPass(e.target.value)} />
                       <Button disabled={busy} className="h-9 rounded-lg bg-violet-600 px-3 text-xs text-white" onClick={() => void createLink()}>Create link</Button>
                     </div>
-                    {links.filter((l) => !l.revoked_at && (share.kind === 'file' ? l.file_id === share.file.id : l.folder_id === share.folder.id)).map((l) => (
+                    {links.filter((l) => l.file_id === share.file.id).map((l) => (
                       <div key={l.id} className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10">
                         <div className="min-w-0">
                           <p className="truncate font-mono text-[11px] text-slate-500">{linkUrl(l.token)}</p>
@@ -820,6 +829,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                       </div>
                     ))}
                   </section>
+                  )}
                 </div>
               )}
               {move && (
