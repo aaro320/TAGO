@@ -1,5 +1,4 @@
 'use client';
-import { fileKind, canInlineImage } from '@/lib/file-kind';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Folder, FileText, Image, Film, Music, Archive,
@@ -755,7 +754,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
           }}
         >
           {(preview || share || move) && (
-            <section role="dialog" aria-modal="true" className={`max-h-[92vh] w-full ${share ? 'max-w-2xl' : 'max-w-4xl'} overflow-y-auto overflow-x-hidden rounded-3xl border border-white/10 bg-white p-4 shadow-2xl dark:bg-[#111a2e] sm:p-5 md:p-6`}>
+            <section role="dialog" aria-modal="true" className={`max-h-[92vh] w-full ${share ? 'max-w-2xl' : 'max-w-4xl'} overflow-auto rounded-3xl border border-white/10 bg-white p-5 shadow-2xl dark:bg-[#111a2e] md:p-6`}>
               <div className="mb-5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">
@@ -767,13 +766,13 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
               </div>
               {preview && (
                 <>
-                  {(() => { const k = fileKind(preview.file.name, preview.file.mime_type); const u = preview.url; return k === 'image' && canInlineImage(preview.file.name) ? <img src={u} alt={preview.file.name} className="mx-auto max-h-[65vh] max-w-full rounded-xl object-contain" /> : k === 'video' ? <video controls playsInline preload="metadata" src={u} className="max-h-[65vh] w-full rounded-xl bg-black" /> : k === 'audio' ? <audio controls preload="metadata" src={u} className="w-full" /> : k === 'pdf' ? <><iframe title={preview.file.name} src={u} className="hidden h-[65vh] w-full rounded-xl border border-slate-200 bg-slate-100 dark:border-white/10 md:block" /><a href={u} target="_blank" rel="noreferrer" className="block rounded-xl bg-slate-50 p-8 text-center text-sm font-semibold text-violet-600 dark:bg-white/5 md:hidden">Open PDF</a></> : <p className="rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500 dark:bg-white/5">Preview isn't available for this format. Download to open it on your device.</p>; })()}
+                  {preview.file.mime_type.startsWith('image/') ? <img src={preview.url} alt={preview.file.name} className="mx-auto max-h-[65vh] rounded-xl object-contain" /> : preview.file.mime_type.startsWith('video/') ? <video controls src={preview.url} className="max-h-[65vh] w-full rounded-xl bg-black" /> : preview.file.mime_type.startsWith('audio/') ? <audio controls src={preview.url} className="w-full" /> : preview.file.mime_type === 'application/pdf' ? <iframe title={preview.file.name} src={preview.url} className="h-[65vh] w-full rounded-xl border border-slate-200 bg-slate-100 dark:border-white/10" /> : <p className="rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500 dark:bg-white/5">This format requires a compatible local application. Download to open.</p>}
                   <Button className="mt-4 rounded-xl bg-violet-600 text-white" onClick={() => void open(preview.file, true)}><span className="flex items-center gap-2"><Upload size={16} /> Download file</span></Button>
                 </>
               )}
               {share && (
-                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-7">
-                  <form className="grid min-w-0 gap-3" onSubmit={(e) => void addCollaborator(e)}>
+                <div className="grid gap-7">
+                  <form className="grid gap-3" onSubmit={(e) => void addCollaborator(e)}>
                     <label className="grid gap-2 text-sm font-medium">Registered recipient email<input type="email" required className={field} value={recipient} onChange={(e) => Recipient(e.target.value)} /></label>
                     <select aria-label="Permission" className={field} value={permission} onChange={(e) => Permission(e.target.value)}>
                       <option value="viewer">Viewer — preview and download</option>
@@ -782,7 +781,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                     <Button disabled={busy} className="rounded-xl bg-violet-600 text-white">{share.kind === 'file' ? 'Share file' : 'Share folder'}</Button>
                   </form>
 
-                  <section className="min-w-0">
+                  <section>
                     <h3 className="mb-2 font-semibold">People with access</h3>
                     {collabs.length ? collabs.map((c) => (
                       <div key={c.recipient_id} className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 py-3 dark:border-white/10">
@@ -804,20 +803,20 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                   {share.kind === 'folder' ? (
                     <p className="rounded-xl bg-slate-50 p-4 text-xs text-slate-400 dark:bg-white/[.03]">Public links are available for individual files. Share a folder with people above to give access to everything inside it.</p>
                   ) : (
-                  <section className="min-w-0">
+                  <section>
                     <h3 className="flex items-center gap-2 font-semibold"><Link2 size={16} /> Public link</h3>
                     <p className="mt-1 text-xs text-slate-400">Anyone with the link can view and download. Links are read-only.</p>
-                    <div className="mt-3 grid min-w-0 gap-2 sm:grid-cols-[auto_minmax(0,1fr)_auto]">
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
                       <select aria-label="Link expiry" className={miniSelect} value={linkExpiry} onChange={(e) => LinkExpiry(e.target.value)}>
                         <option value="24h">Expires in 24 hours</option><option value="7d">Expires in 7 days</option><option value="30d">Expires in 30 days</option><option value="never">Never expires</option>
                       </select>
-                      <input aria-label="Optional passcode" type="text" autoComplete="off" placeholder="Passcode (optional)" className={`${miniSelect} min-w-0`} value={linkPass} onChange={(e) => LinkPass(e.target.value)} />
+                      <input aria-label="Optional passcode" type="text" autoComplete="off" placeholder="Passcode (optional)" className={`${miniSelect} min-w-0 flex-1`} value={linkPass} onChange={(e) => LinkPass(e.target.value)} />
                       <Button disabled={busy} className="h-9 rounded-lg bg-violet-600 px-3 text-xs text-white" onClick={() => void createLink()}>Create link</Button>
                     </div>
                     {links.filter((l) => l.file_id === share.file.id).map((l) => (
                       <div key={l.id} className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10">
-                        <div className="min-w-0 flex-1 basis-full sm:basis-0">
-                          <p className="break-all font-mono text-[11px] text-slate-500">{linkUrl(l.token)}</p>
+                        <div className="min-w-0">
+                          <p className="truncate font-mono text-[11px] text-slate-500">{linkUrl(l.token)}</p>
                           <p className="mt-1 text-slate-400">{linkStatus(l)}{l.has_passcode ? ' · Passcode protected' : ''}</p>
                         </div>
                         <div className="flex items-center gap-3">
