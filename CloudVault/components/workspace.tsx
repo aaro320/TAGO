@@ -367,8 +367,8 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
   }
 
   async function copyLink(token: string) {
-    try { await navigator.clipboard.writeText(linkUrl(token)); notify('Link copied'); }
-    catch { notify(`Copy failed. Link: ${linkUrl(token)}`); }
+    try { if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable'); await navigator.clipboard.writeText(linkUrl(token)); notify('Link copied'); }
+    catch { notify(`Copy this link: ${linkUrl(token)}`); }
   }
 
   async function createLink() {
@@ -383,10 +383,16 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
         body: JSON.stringify({ fileId: cur.file.id, expiresInHours: EXPIRY[linkExpiry], passcode: linkPass.trim() || null }),
       });
-      const json = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
+      const responseText = await res.text();
+      let json: { token?: string; error?: string } = {};
+      try { json = responseText ? JSON.parse(responseText) : {}; }
+      catch {
+        const preview = responseText.replace(/\s+/g, ' ').slice(0, 160);
+        throw new Error(`File-sharing API returned a non-JSON response (HTTP ${res.status}). Check app/api/public-shares/route.ts and the Vercel deployment. ${preview}`);
+      }
       if (!res.ok || !json.token) throw new Error(json.error || `Could not create link (HTTP ${res.status})`);
       LinkPass('');
-      try { await navigator.clipboard.writeText(linkUrl(json.token)); notify('Link created and copied'); }
+      try { if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable'); await navigator.clipboard.writeText(linkUrl(json.token)); notify('Link created and copied'); }
       catch { notify(`Link created: ${linkUrl(json.token)}`); }
     });
   }
@@ -397,12 +403,40 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
     await run(async () => {
       const session = (await s.auth.getSession()).data.session;
       if (!session) throw new Error('Sign in again');
-      const res = await fetch('/api/public-folder-shares', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ folderId: cur.folder.id, expiresInHours: EXPIRY[linkExpiry], passcode: linkPass.trim() || null }) });
-      const json = await res.json() as { token?: string; error?: string };
-      if (!res.ok || !json.token) throw new Error(json.error || 'Could not create folder link');
+      const res = await fetch('/api/public-folder-shares', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          folderId: cur.folder.id,
+          expiresInHours: EXPIRY[linkExpiry],
+          passcode: linkPass.trim() || null,
+        }),
+      });
+
+      // Read as text first: Vercel/Next may return an HTML 404/500 page
+      // when the API route is missing or the deployment is outdated.
+      const responseText = await res.text();
+      let json: { token?: string; error?: string } = {};
+      try {
+        json = responseText ? JSON.parse(responseText) : {};
+      } catch {
+        const preview = responseText.replace(/\s+/g, ' ').slice(0, 180);
+        throw new Error(
+          `Folder-sharing API returned a non-JSON response (HTTP ${res.status}). ` +
+          `Check that app/api/public-folder-shares/route.ts is deployed and Vercel Root Directory is CloudVault. ` +
+          (preview ? `Server response: ${preview}` : '')
+        );
+      }
+      if (!res.ok || !json.token) {
+        throw new Error(json.error || `Could not create folder link (HTTP ${res.status})`);
+      }
       LinkPass('');
       const url = `${window.location.origin}/share-folder/${json.token}`;
-      try { await navigator.clipboard.writeText(url); notify('Folder link created and copied'); } catch { notify(`Folder link created: ${url}`); }
+      try { if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable'); await navigator.clipboard.writeText(url); notify('Folder link created and copied'); } catch { notify(`Folder link created: ${url}`); }
     });
   }
 
@@ -764,7 +798,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
 
       {hasModal && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-slate-950/65 p-2 backdrop-blur-sm sm:p-4 md:p-6"
+          className="fixed inset-0 z-50 grid items-start justify-items-center overflow-y-auto overscroll-contain bg-slate-950/70 px-2 py-2 pb-[max(.5rem,env(safe-area-inset-bottom))] pt-[max(.5rem,env(safe-area-inset-top))] backdrop-blur-sm sm:place-items-center sm:p-4 md:p-6"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               Preview(null);
@@ -776,7 +810,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
           }}
         >
           {(preview || share || move) && (
-            <section role="dialog" aria-modal="true" className={`max-h-[90dvh] min-w-0 w-full ${share ? 'max-w-2xl' : 'max-w-4xl'} overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl sm:rounded-3xl border border-white/10 bg-white p-4 shadow-2xl dark:bg-[#111a2e] sm:p-5 md:p-6`}>
+            <section role="dialog" aria-modal="true" className={`box-border max-h-[calc(100dvh-1rem)] max-h-[calc(100svh-1rem)] min-w-0 w-full ${share ? 'max-w-2xl' : 'max-w-4xl'} overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl sm:rounded-3xl border border-white/10 bg-white p-3 shadow-2xl dark:bg-[#111a2e] sm:p-5 md:p-6`}>
               <div className="mb-5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">
@@ -793,30 +827,32 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                 </>
               )}
               {share && (
-                <div className="grid gap-7">
-                  <form className="grid gap-3" onSubmit={(e) => void addCollaborator(e)}>
-                    <label className="grid gap-2 text-sm font-medium">Registered recipient email<input type="email" required className={field} value={recipient} onChange={(e) => Recipient(e.target.value)} /></label>
-                    <select aria-label="Permission" className={field} value={permission} onChange={(e) => Permission(e.target.value)}>
-                      <option value="viewer">Viewer — preview and download</option>
-                      <option value="editor">{share.kind === 'file' ? 'Editor — also rename' : 'Editor — also rename items inside'}</option>
-                    </select>
-                    <Button disabled={busy} className="rounded-xl bg-violet-600 text-white">{share.kind === 'file' ? 'Share file' : 'Share folder'}</Button>
+                <div className="grid min-w-0 gap-5 sm:gap-7">
+                  <form className="grid min-w-0 gap-3" onSubmit={(e) => void addCollaborator(e)}>
+                    <label className="grid min-w-0 gap-2 text-sm font-medium">Registered recipient email<input type="email" required autoComplete="email" placeholder="name@example.com" className={`${field} w-full min-w-0`} value={recipient} onChange={(e) => Recipient(e.target.value)} /></label>
+                    <label className="grid min-w-0 gap-2 text-sm font-medium">Permission
+                      <select aria-label="Permission" className={`${field} w-full min-w-0`} value={permission} onChange={(e) => Permission(e.target.value)}>
+                        <option value="viewer">Viewer — preview and download</option>
+                        <option value="editor">{share.kind === 'file' ? 'Editor — also rename' : 'Editor — also rename items inside'}</option>
+                      </select>
+                    </label>
+                    <Button type="submit" disabled={busy} className="h-11 w-full rounded-xl bg-violet-600 text-white">{share.kind === 'file' ? 'Share file' : 'Share folder'}</Button>
                   </form>
 
-                  <section>
+                  <section className="min-w-0">
                     <h3 className="mb-2 font-semibold">People with access</h3>
                     {collabs.length ? collabs.map((c) => (
-                      <div key={c.recipient_id} className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 py-3 dark:border-white/10">
+                      <div key={c.recipient_id} className="grid min-w-0 grid-cols-1 gap-2 border-t border-slate-100 py-3 dark:border-white/10 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-3">
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold">{c.display_name || c.email || 'Unknown user'}</p>
-                          {c.display_name && c.email && <p className="truncate text-xs text-slate-400">{c.email}</p>}
+                          <p className="break-words text-sm font-semibold">{c.display_name || c.email || 'Unknown user'}</p>
+                          {c.display_name && c.email && <p className="break-all text-xs text-slate-400">{c.email}</p>}
                         </div>
-                        <div className="flex items-center gap-3">
-                          <select aria-label={`Permission for ${c.display_name || c.email || 'user'}`} className={miniSelect} disabled={busy} value={c.permission} onChange={(e) => void changeCollab(c, e.target.value)}>
+                        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:flex sm:gap-3">
+                          <select aria-label={`Permission for ${c.display_name || c.email || 'user'}`} className={`${miniSelect} w-full min-w-0`} disabled={busy} value={c.permission} onChange={(e) => void changeCollab(c, e.target.value)}>
                             <option value="viewer">Viewer</option>
                             <option value="editor">Editor</option>
                           </select>
-                          <button className="text-xs font-semibold text-rose-500 disabled:opacity-50" disabled={busy} onClick={() => void removeCollab(c)}>Remove</button>
+                          <button type="button" className="rounded-lg px-2 py-2 text-xs font-semibold text-rose-500 disabled:opacity-50" disabled={busy} onClick={() => void removeCollab(c)}>Remove</button>
                         </div>
                       </div>
                     )) : <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-400 dark:bg-white/[.03]">Not shared with anyone yet.</p>}
@@ -826,33 +862,33 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                   <section>
                     <h3 className="flex items-center gap-2 font-semibold"><Link2 size={16} /> Public folder link</h3>
                     <p className="mt-1 text-xs text-slate-400">Anyone with this URL can view and download files in this folder and its subfolders.</p>
-                    <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                      <select aria-label="Folder link expiry" className={`${field} min-w-0`} value={linkExpiry} onChange={e => LinkExpiry(e.target.value)}><option value="24h">Expires in 24 hours</option><option value="7d">Expires in 7 days</option><option value="30d">Expires in 30 days</option><option value="never">Never expires</option></select>
-                      <input aria-label="Folder link passcode" type="password" autoComplete="off" placeholder="Passcode (optional)" className={`${field} min-w-0 w-full`} value={linkPass} onChange={e => LinkPass(e.target.value)} />
+                    <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+                      <select aria-label="Folder link expiry" className={`${field} w-full min-w-0`} value={linkExpiry} onChange={e => LinkExpiry(e.target.value)}><option value="24h">Expires in 24 hours</option><option value="7d">Expires in 7 days</option><option value="30d">Expires in 30 days</option><option value="never">Never expires</option></select>
+                      <input aria-label="Folder link passcode" type="password" autoComplete="off" placeholder="Passcode (optional)" className={`${field} w-full min-w-0`} value={linkPass} onChange={e => LinkPass(e.target.value)} />
                       <Button disabled={busy} className="h-11 w-full rounded-xl bg-violet-600 text-white sm:w-auto" onClick={() => void createFolderLink()}>Create link</Button>
                     </div>
-                    {folderLinks.filter(l => l.folder_id === share.folder.id).map(l => <div key={l.id} className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10"><div className="min-w-0 flex-1"><p className="truncate font-mono text-[11px]">{`${typeof window === 'undefined' ? '' : window.location.origin}/share-folder/${l.token}`}</p><p className="text-[10px] text-slate-400">{l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'Never expires'}{l.has_passcode ? ' · Passcode protected' : ''}</p></div><button className="rounded-lg border border-slate-200 px-3 py-2 dark:border-white/10" onClick={() => { const u = `${window.location.origin}/share-folder/${l.token}`; void navigator.clipboard.writeText(u).then(() => notify('Link copied')).catch(() => notify(u)); }}> <span className="flex items-center gap-1"><Copy size={12}/> Copy</span></button><button className="px-2 py-2 font-semibold text-rose-500" onClick={() => void revokeFolderLink(l)}>Revoke</button></div>)}
+                    {folderLinks.filter(l => l.folder_id === share.folder.id).map(l => <div key={l.id} className="mt-3 grid min-w-0 grid-cols-1 gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center"><div className="min-w-0"><p className="break-all font-mono text-[11px]">{`${typeof window === 'undefined' ? '' : window.location.origin}/share-folder/${l.token}`}</p><p className="text-[10px] text-slate-400">{l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'Never expires'}{l.has_passcode ? ' · Passcode protected' : ''}</p></div><button type="button" className="flex min-h-11 w-full items-center justify-center rounded-lg border border-slate-200 px-3 py-2 dark:border-white/10 sm:w-auto" onClick={() => { const u = `${window.location.origin}/share-folder/${l.token}`; void navigator.clipboard.writeText(u).then(() => notify('Link copied')).catch(() => notify(u)); }}> <span className="flex items-center gap-1"><Copy size={12}/> Copy</span></button><button type="button" className="min-h-11 w-full rounded-lg px-2 py-2 text-center font-semibold text-rose-500 sm:w-auto" onClick={() => void revokeFolderLink(l)}>Revoke</button></div>)}
                   </section>
                   ) : (
                   <section>
                     <h3 className="flex items-center gap-2 font-semibold"><Link2 size={16} /> Public link</h3>
                     <p className="mt-1 text-xs text-slate-400">Anyone with the link can view and download. Links are read-only.</p>
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <select aria-label="Link expiry" className={miniSelect} value={linkExpiry} onChange={(e) => LinkExpiry(e.target.value)}>
+                    <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+                      <select aria-label="Link expiry" className={`${field} w-full min-w-0`} value={linkExpiry} onChange={(e) => LinkExpiry(e.target.value)}>
                         <option value="24h">Expires in 24 hours</option><option value="7d">Expires in 7 days</option><option value="30d">Expires in 30 days</option><option value="never">Never expires</option>
                       </select>
-                      <input aria-label="Optional passcode" type="text" autoComplete="off" placeholder="Passcode (optional)" className={`${miniSelect} min-w-0 flex-1`} value={linkPass} onChange={(e) => LinkPass(e.target.value)} />
-                      <Button disabled={busy} className="h-9 rounded-lg bg-violet-600 px-3 text-xs text-white" onClick={() => void createLink()}>Create link</Button>
+                      <input aria-label="Optional passcode" type="text" autoComplete="off" placeholder="Passcode (optional)" className={`${field} w-full min-w-0`} value={linkPass} onChange={(e) => LinkPass(e.target.value)} />
+                      <Button type="button" disabled={busy} className="h-11 w-full rounded-xl bg-violet-600 px-3 text-sm text-white sm:w-auto" onClick={() => void createLink()}>Create link</Button>
                     </div>
                     {links.filter((l) => l.file_id === share.file.id).map((l) => (
-                      <div key={l.id} className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10">
+                      <div key={l.id} className="mt-3 grid min-w-0 grid-cols-1 gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
                         <div className="min-w-0">
                           <p className="truncate font-mono text-[11px] text-slate-500">{linkUrl(l.token)}</p>
                           <p className="mt-1 text-slate-400">{linkStatus(l)}{l.has_passcode ? ' · Passcode protected' : ''}</p>
                         </div>
-                        <div className="flex items-center gap-3">
-                          {linkActive(l) && <button className="flex items-center gap-1 font-semibold text-violet-600" onClick={() => void copyLink(l.token)}><Copy size={13} /> Copy</button>}
-                          <button className="font-semibold text-rose-500 disabled:opacity-50" disabled={busy} onClick={() => void revokeLink(l)}>Revoke</button>
+                        <div className="flex items-center justify-end gap-4">
+                          {linkActive(l) && <button type="button" className="flex min-h-10 items-center gap-1 font-semibold text-violet-600" onClick={() => void copyLink(l.token)}><Copy size={13} /> Copy</button>}
+                          <button type="button" className="min-h-10 font-semibold text-rose-500 disabled:opacity-50" disabled={busy} onClick={() => void revokeLink(l)}>Revoke</button>
                         </div>
                       </div>
                     ))}
