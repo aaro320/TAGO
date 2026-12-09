@@ -14,8 +14,8 @@ type D = { id: string; owner_id: string; parent_id: string | null; name: string 
 type Fav = { id: string; file_id: string | null; folder_id: string | null };
 type Share = { file_id: string; recipient_id: string; permission: string };
 type FolderShare = { folder_id: string; recipient_id: string; permission: string };
-type ShareLink = { id: string; token: string; file_id: string; expires_at: string | null; created_at: string; has_passcode: boolean };
-type FolderShareLink = { id: string; token: string; folder_id: string; expires_at: string | null; created_at: string; has_passcode: boolean };
+type ShareLink = { id: string; token: string; file_id: string; expires_at: string | null; created_at: string; has_passcode: boolean; permission?: string };
+type FolderShareLink = { id: string; token: string; folder_id: string; expires_at: string | null; created_at: string; has_passcode: boolean; permission?: string };
 type Collab = { recipient_id: string; email: string | null; display_name: string | null; permission: string };
 type ShareTarget = { kind: 'file'; file: F } | { kind: 'folder'; folder: D } | null;
 type Role = 'owner' | 'editor' | 'viewer' | null;
@@ -79,6 +79,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
   const [share, ShareSet] = useState<ShareTarget>(null);
   const [collabs, Collabs] = useState<Collab[]>([]);
   const [linkExpiry, LinkExpiry] = useState('7d');
+  const [folderLinkPerm, FolderLinkPerm] = useState('viewer');
   const [linkPass, LinkPass] = useState('');
   const [recipient, Recipient] = useState('');
   const [permission, Permission] = useState('viewer');
@@ -97,7 +98,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
       s.from('file_shares').select('*'),
       s.from('folder_shares').select('*'),
       s.from('public_shares').select('id,token,file_id,expires_at,created_at,passcode_hash').order('created_at', { ascending: false }),
-      s.from('folder_public_shares').select('id,token,folder_id,expires_at,created_at,passcode_hash').order('created_at', { ascending: false }),
+      s.from('folder_public_shares').select('id,token,folder_id,expires_at,created_at,passcode_hash,permission').order('created_at', { ascending: false }),
       s.from('activity_logs').select('*').order('created_at', { ascending: false }).limit(12),
     ]);
     Fset(check(r[0]) || []); Dset(check(r[1]) || []); Favset(check(r[2]) || []); Shset(check(r[3]) || []); FShset(check(r[4]) || []); Linkset((check(r[5]) || []).map(({ passcode_hash, ...l }: { passcode_hash: string | null } & Omit<ShareLink, 'has_passcode'>) => ({ ...l, has_passcode: !!passcode_hash }))); FolderLinkset((check(r[6]) || []).map(({ passcode_hash, ...l }: { passcode_hash: string | null } & Omit<FolderShareLink, 'has_passcode'>) => ({ ...l, has_passcode: !!passcode_hash }))); Aset(check(r[7]) || []);
@@ -414,6 +415,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
           folderId: cur.folder.id,
           expiresInHours: EXPIRY[linkExpiry],
           passcode: linkPass.trim() || null,
+          permission: folderLinkPerm,
         }),
       });
 
@@ -861,13 +863,14 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                   {share.kind === 'folder' ? (
                   <section>
                     <h3 className="flex items-center gap-2 font-semibold"><Link2 size={16} /> Public folder link</h3>
-                    <p className="mt-1 text-xs text-slate-400">Anyone with this URL can view and download files in this folder and its subfolders.</p>
+                    <p className="mt-1 text-xs text-slate-400">Anyone with this URL can {folderLinkPerm === 'editor' ? 'view, download, upload, rename and delete files' : folderLinkPerm === 'uploader' ? 'view, download and upload files' : 'view and download files'} in this folder{folderLinkPerm === 'viewer' ? ' and its subfolders' : ''}. {folderLinkPerm !== 'viewer' && 'Use a passcode and a short expiry.'}</p>
+                    <select aria-label="Folder link permission" className={`${field} mt-3 w-full min-w-0`} value={folderLinkPerm} onChange={e => FolderLinkPerm(e.target.value)}><option value="viewer">Viewer — view and download</option><option value="uploader">Uploader — also upload files</option><option value="editor">Editor — upload, rename, delete</option></select>
                     <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
                       <select aria-label="Folder link expiry" className={`${field} w-full min-w-0`} value={linkExpiry} onChange={e => LinkExpiry(e.target.value)}><option value="24h">Expires in 24 hours</option><option value="7d">Expires in 7 days</option><option value="30d">Expires in 30 days</option><option value="never">Never expires</option></select>
                       <input aria-label="Folder link passcode" type="password" autoComplete="off" placeholder="Passcode (optional)" className={`${field} w-full min-w-0`} value={linkPass} onChange={e => LinkPass(e.target.value)} />
                       <Button disabled={busy} className="h-11 w-full rounded-xl bg-violet-600 text-white sm:w-auto" onClick={() => void createFolderLink()}>Create link</Button>
                     </div>
-                    {folderLinks.filter(l => l.folder_id === share.folder.id).map(l => <div key={l.id} className="mt-3 grid min-w-0 grid-cols-1 gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center"><div className="min-w-0"><p className="break-all font-mono text-[11px]">{`${typeof window === 'undefined' ? '' : window.location.origin}/share-folder/${l.token}`}</p><p className="text-[10px] text-slate-400">{l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'Never expires'}{l.has_passcode ? ' · Passcode protected' : ''}</p></div><button type="button" className="flex min-h-11 w-full items-center justify-center rounded-lg border border-slate-200 px-3 py-2 dark:border-white/10 sm:w-auto" onClick={() => { const u = `${window.location.origin}/share-folder/${l.token}`; void navigator.clipboard.writeText(u).then(() => notify('Link copied')).catch(() => notify(u)); }}> <span className="flex items-center gap-1"><Copy size={12}/> Copy</span></button><button type="button" className="min-h-11 w-full rounded-lg px-2 py-2 text-center font-semibold text-rose-500 sm:w-auto" onClick={() => void revokeFolderLink(l)}>Revoke</button></div>)}
+                    {folderLinks.filter(l => l.folder_id === share.folder.id).map(l => <div key={l.id} className="mt-3 grid min-w-0 grid-cols-1 gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center"><div className="min-w-0"><p className="break-all font-mono text-[11px]">{`${typeof window === 'undefined' ? '' : window.location.origin}/share-folder/${l.token}`}</p><p className="text-[10px] text-slate-400">{l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'Never expires'}{l.has_passcode ? ' · Passcode protected' : ''} · {l.permission === 'editor' ? 'Editor' : l.permission === 'uploader' ? 'Uploader' : 'Viewer'}</p></div><button type="button" className="flex min-h-11 w-full items-center justify-center rounded-lg border border-slate-200 px-3 py-2 dark:border-white/10 sm:w-auto" onClick={() => { const u = `${window.location.origin}/share-folder/${l.token}`; void navigator.clipboard.writeText(u).then(() => notify('Link copied')).catch(() => notify(u)); }}> <span className="flex items-center gap-1"><Copy size={12}/> Copy</span></button><button type="button" className="min-h-11 w-full rounded-lg px-2 py-2 text-center font-semibold text-rose-500 sm:w-auto" onClick={() => void revokeFolderLink(l)}>Revoke</button></div>)}
                   </section>
                   ) : (
                   <section>
