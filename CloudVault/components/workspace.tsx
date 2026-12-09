@@ -15,6 +15,7 @@ type Fav = { id: string; file_id: string | null; folder_id: string | null };
 type Share = { file_id: string; recipient_id: string; permission: string };
 type FolderShare = { folder_id: string; recipient_id: string; permission: string };
 type ShareLink = { id: string; token: string; file_id: string; expires_at: string | null; created_at: string; has_passcode: boolean };
+type FolderShareLink = { id: string; token: string; folder_id: string; expires_at: string | null; created_at: string; has_passcode: boolean };
 type Collab = { recipient_id: string; email: string | null; display_name: string | null; permission: string };
 type ShareTarget = { kind: 'file'; file: F } | { kind: 'folder'; folder: D } | null;
 type Role = 'owner' | 'editor' | 'viewer' | null;
@@ -57,6 +58,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
   const [shares, Shset] = useState<Share[]>([]);
   const [folderShares, FShset] = useState<FolderShare[]>([]);
   const [links, Linkset] = useState<ShareLink[]>([]);
+  const [folderLinks, FolderLinkset] = useState<FolderShareLink[]>([]);
   const [activities, Aset] = useState<Act[]>([]);
   const [section, Section] = useState('My drive');
   const [folder, FolderSet] = useState<string | null>(null);
@@ -95,9 +97,10 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
       s.from('file_shares').select('*'),
       s.from('folder_shares').select('*'),
       s.from('public_shares').select('id,token,file_id,expires_at,created_at,passcode_hash').order('created_at', { ascending: false }),
+      s.from('folder_public_shares').select('id,token,folder_id,expires_at,created_at,passcode_hash').order('created_at', { ascending: false }),
       s.from('activity_logs').select('*').order('created_at', { ascending: false }).limit(12),
     ]);
-    Fset(check(r[0]) || []); Dset(check(r[1]) || []); Favset(check(r[2]) || []); Shset(check(r[3]) || []); FShset(check(r[4]) || []); Linkset((check(r[5]) || []).map(({ passcode_hash, ...l }: { passcode_hash: string | null } & Omit<ShareLink, 'has_passcode'>) => ({ ...l, has_passcode: !!passcode_hash }))); Aset(check(r[6]) || []);
+    Fset(check(r[0]) || []); Dset(check(r[1]) || []); Favset(check(r[2]) || []); Shset(check(r[3]) || []); FShset(check(r[4]) || []); Linkset((check(r[5]) || []).map(({ passcode_hash, ...l }: { passcode_hash: string | null } & Omit<ShareLink, 'has_passcode'>) => ({ ...l, has_passcode: !!passcode_hash }))); FolderLinkset((check(r[6]) || []).map(({ passcode_hash, ...l }: { passcode_hash: string | null } & Omit<FolderShareLink, 'has_passcode'>) => ({ ...l, has_passcode: !!passcode_hash }))); Aset(check(r[7]) || []);
   }
   function notify(t: string) { Msg(t); }
   async function run(fn: () => Promise<void>) {
@@ -386,6 +389,25 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
       try { await navigator.clipboard.writeText(linkUrl(json.token)); notify('Link created and copied'); }
       catch { notify(`Link created: ${linkUrl(json.token)}`); }
     });
+  }
+
+  async function createFolderLink() {
+    if (!share || share.kind !== 'folder') return;
+    const cur = share;
+    await run(async () => {
+      const session = (await s.auth.getSession()).data.session;
+      if (!session) throw new Error('Sign in again');
+      const res = await fetch('/api/public-folder-shares', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` }, body: JSON.stringify({ folderId: cur.folder.id, expiresInHours: EXPIRY[linkExpiry], passcode: linkPass.trim() || null }) });
+      const json = await res.json() as { token?: string; error?: string };
+      if (!res.ok || !json.token) throw new Error(json.error || 'Could not create folder link');
+      LinkPass('');
+      const url = `${window.location.origin}/share-folder/${json.token}`;
+      try { await navigator.clipboard.writeText(url); notify('Folder link created and copied'); } catch { notify(`Folder link created: ${url}`); }
+    });
+  }
+
+  async function revokeFolderLink(l: FolderShareLink) {
+    await run(async () => { const rows = check(await s.from('folder_public_shares').delete().eq('id', l.id).select('id')); if (!rows?.length) throw new Error('Could not revoke folder link'); notify('Folder link revoked'); });
   }
 
   async function revokeLink(l: ShareLink) {
@@ -742,7 +764,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
 
       {hasModal && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-slate-950/65 p-3 backdrop-blur-sm md:p-6"
+          className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-slate-950/65 p-2 backdrop-blur-sm sm:p-4 md:p-6"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               Preview(null);
@@ -754,7 +776,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
           }}
         >
           {(preview || share || move) && (
-            <section role="dialog" aria-modal="true" className={`max-h-[92vh] w-full ${share ? 'max-w-2xl' : 'max-w-4xl'} overflow-auto rounded-3xl border border-white/10 bg-white p-5 shadow-2xl dark:bg-[#111a2e] md:p-6`}>
+            <section role="dialog" aria-modal="true" className={`max-h-[90dvh] min-w-0 w-full ${share ? 'max-w-2xl' : 'max-w-4xl'} overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl sm:rounded-3xl border border-white/10 bg-white p-4 shadow-2xl dark:bg-[#111a2e] sm:p-5 md:p-6`}>
               <div className="mb-5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-[10px] font-bold uppercase tracking-[.2em] text-violet-500">
@@ -766,7 +788,7 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
               </div>
               {preview && (
                 <>
-                  {preview.file.mime_type.startsWith('image/') ? <img src={preview.url} alt={preview.file.name} className="mx-auto max-h-[65vh] rounded-xl object-contain" /> : preview.file.mime_type.startsWith('video/') ? <video controls src={preview.url} className="max-h-[65vh] w-full rounded-xl bg-black" /> : preview.file.mime_type.startsWith('audio/') ? <audio controls src={preview.url} className="w-full" /> : preview.file.mime_type === 'application/pdf' ? <iframe title={preview.file.name} src={preview.url} className="h-[65vh] w-full rounded-xl border border-slate-200 bg-slate-100 dark:border-white/10" /> : <p className="rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500 dark:bg-white/5">This format requires a compatible local application. Download to open.</p>}
+                  {preview.file.mime_type.startsWith('image/') ? <img src={preview.url} alt={preview.file.name} className="mx-auto max-h-[65vh] max-w-full rounded-xl object-contain" /> : preview.file.mime_type.startsWith('video/') ? <video controls playsInline src={preview.url} className="max-h-[65vh] w-full rounded-xl bg-black" /> : preview.file.mime_type.startsWith('audio/') ? <audio controls src={preview.url} className="w-full" /> : preview.file.mime_type === 'application/pdf' ? <iframe title={preview.file.name} src={preview.url} className="h-[65vh] w-full rounded-xl border border-slate-200 bg-slate-100 dark:border-white/10" /> : /\.(doc|docx|xls|xlsx|ppt|pptx)$/i.test(preview.file.name) ? <iframe title={`${preview.file.name} online preview`} src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(preview.url)}`} className="h-[65vh] w-full rounded-xl border border-slate-200 bg-white dark:border-white/10" /> : /\.(txt|md|json|csv|xml|html|css|js|ts|tsx|jsx|yml|yaml|log|ini|sql|py|java|c|cpp|h|sh|php|rs|go|rb)$/i.test(preview.file.name) || preview.file.mime_type.startsWith('text/') || preview.file.mime_type === 'application/json' ? <iframe title={`${preview.file.name} text preview`} src={preview.url} className="h-[65vh] w-full rounded-xl border border-slate-200 bg-white dark:border-white/10" /> : <div className="rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500 dark:bg-white/5">This file can be stored and downloaded, but its format needs a compatible viewer to preview.</div>}
                   <Button className="mt-4 rounded-xl bg-violet-600 text-white" onClick={() => void open(preview.file, true)}><span className="flex items-center gap-2"><Upload size={16} /> Download file</span></Button>
                 </>
               )}
@@ -801,7 +823,16 @@ export default function Workspace({ uid, email }: { uid: string; email: string }
                   </section>
 
                   {share.kind === 'folder' ? (
-                    <p className="rounded-xl bg-slate-50 p-4 text-xs text-slate-400 dark:bg-white/[.03]">Public links are available for individual files. Share a folder with people above to give access to everything inside it.</p>
+                  <section>
+                    <h3 className="flex items-center gap-2 font-semibold"><Link2 size={16} /> Public folder link</h3>
+                    <p className="mt-1 text-xs text-slate-400">Anyone with this URL can view and download files in this folder and its subfolders.</p>
+                    <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                      <select aria-label="Folder link expiry" className={`${field} min-w-0`} value={linkExpiry} onChange={e => LinkExpiry(e.target.value)}><option value="24h">Expires in 24 hours</option><option value="7d">Expires in 7 days</option><option value="30d">Expires in 30 days</option><option value="never">Never expires</option></select>
+                      <input aria-label="Folder link passcode" type="password" autoComplete="off" placeholder="Passcode (optional)" className={`${field} min-w-0 w-full`} value={linkPass} onChange={e => LinkPass(e.target.value)} />
+                      <Button disabled={busy} className="h-11 w-full rounded-xl bg-violet-600 text-white sm:w-auto" onClick={() => void createFolderLink()}>Create link</Button>
+                    </div>
+                    {folderLinks.filter(l => l.folder_id === share.folder.id).map(l => <div key={l.id} className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 p-3 text-xs dark:border-white/10"><div className="min-w-0 flex-1"><p className="truncate font-mono text-[11px]">{`${typeof window === 'undefined' ? '' : window.location.origin}/share-folder/${l.token}`}</p><p className="text-[10px] text-slate-400">{l.expires_at ? `Expires ${new Date(l.expires_at).toLocaleString()}` : 'Never expires'}{l.has_passcode ? ' · Passcode protected' : ''}</p></div><button className="rounded-lg border border-slate-200 px-3 py-2 dark:border-white/10" onClick={() => { const u = `${window.location.origin}/share-folder/${l.token}`; void navigator.clipboard.writeText(u).then(() => notify('Link copied')).catch(() => notify(u)); }}> <span className="flex items-center gap-1"><Copy size={12}/> Copy</span></button><button className="px-2 py-2 font-semibold text-rose-500" onClick={() => void revokeFolderLink(l)}>Revoke</button></div>)}
+                  </section>
                   ) : (
                   <section>
                     <h3 className="flex items-center gap-2 font-semibold"><Link2 size={16} /> Public link</h3>
