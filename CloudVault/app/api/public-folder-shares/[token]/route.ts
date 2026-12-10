@@ -56,13 +56,15 @@ async function handle(pass: string | null, body: Record<string, unknown>, token:
       if (action === 'upload-finish') {
         if (!canUpload) return err('This link does not allow uploads.', 403);
         const id = typeof body.id === 'string' ? body.id : '';
-        const { data: f } = await db.from('files').select('id,name,size_bytes,storage_path,folder_id,ready').eq('id', id).eq('owner_id', owner).eq('folder_id', share.folder_id).maybeSingle();
-        if (!f) return err('Upload not found.', 404);
-        const { data: obj } = await db.schema('storage').from('objects').select('metadata').eq('bucket_id', 'vault').eq('name', f.storage_path).maybeSingle();
-        const actual = Number((obj?.metadata as { size?: number } | null)?.size);
-        if (!obj || actual !== Number(f.size_bytes)) { await db.storage.from('vault').remove([f.storage_path]); await db.from('files').delete().eq('id', id); return err('Upload failed. Please try again.', 400); }
-        await db.from('files').update({ ready: true }).eq('id', id);
-        await db.from('activity_logs').insert({ user_id: owner, action: 'Uploaded via public link', item_name: f.name });
+        const { data: st, error: fe2 } = await db.rpc('finish_public_upload', { p_file_id: id, p_owner: owner, p_folder: share.folder_id });
+        if (fe2) throw fe2;
+        if (st === 'not_found') return err('Upload not found.', 404);
+        if (st !== 'ok') {
+          const { data: f } = await db.from('files').select('storage_path').eq('id', id).maybeSingle();
+          if (f) await db.storage.from('vault').remove([f.storage_path]);
+          await db.from('files').delete().eq('id', id).eq('ready', false);
+          return err(st === 'size_mismatch' ? 'Upload was incomplete. Please try again.' : 'The file did not reach storage. Please try again.', 400);
+        }
         return NextResponse.json({ ok: true });
       }
       if (action === 'rename' || action === 'delete') {
